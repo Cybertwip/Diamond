@@ -466,7 +466,7 @@ public class PackageParser {
 			}
 		}
 		if ((flags & PackageManager.GET_SIGNING_CERTIFICATES) != 0) {
-			pi.signingInfo = (p.mSignatures != null) ? new SigningInfo(p.mSignatures) : null;
+			pi.signingInfo = (p.mSignatures != null) ? new SigningInfo(p.mSignatures, p.signatureSchemeVersion) : null;
 		}
 		return pi;
 	}
@@ -621,15 +621,18 @@ public class PackageParser {
 
 	/** Fallback for APKs that only have a v2/v3 signature, which JarFile can't see. */
 	private boolean collectSigningBlockCertificates(Package pkg) {
-		Signature[] signatures = ApkSigningBlock.readSignatures(mArchiveSourcePath);
-		if (signatures == null)
+		SigningInfo signing = ApkSigningBlock.readSignatures(mArchiveSourcePath);
+		if (signing == null)
 			return false;
-		pkg.mSignatures = signatures;
+		pkg.mSignatures = signing.getApkContentsSigners();
+		pkg.signatureSchemeVersion = signing.getSchemeVersion();
 		return true;
 	}
 
 	public boolean collectCertificates(Package pkg, int flags) {
 		pkg.mSignatures = null;
+		pkg.signatureSchemeVersion = 0;
+		pkg.verifiedSignatures = null;
 
 		WeakReference<byte[]> readBufferRef;
 		byte[] readBuffer = null;
@@ -649,6 +652,8 @@ public class PackageParser {
 			JarFile jarFile = new JarFile(mArchiveSourcePath);
 
 			Certificate[] certs = null;
+			boolean checkedManifest = false;
+			boolean allEntriesSigned = true;
 
 			if ((flags & PARSE_IS_SYSTEM) != 0 || System.getenv("ATL_VALIDATE_CERTS") == null) {
 				// If this package comes from the system image, then we
@@ -687,6 +692,7 @@ public class PackageParser {
 						continue;
 
 					if (ANDROID_MANIFEST_FILENAME.equals(name)) {
+						checkedManifest = true;
 						pkg.manifestDigest =
 						    ManifestDigest.fromInputStream(jarFile.getInputStream(je));
 					}
@@ -696,11 +702,10 @@ public class PackageParser {
 						Slog.i(TAG, "File " + mArchiveSourcePath + " entry " + je.getName() + ": certs=" + certs + " (" + (certs != null ? certs.length : 0) + ")");
 					}
 
-					if (localCerts == null) {
-						// Slog.e(TAG, "Package " + pkg.packageName + " has no certificates at entry " + je.getName() + "; ignoring!");
-						// jarFile.close();
-						// mParseError = PackageManager.INSTALL_PARSE_FAILED_NO_CERTIFICATES;
-						// return false;
+					if (localCerts == null || localCerts.length == 0) {
+						// Still collect available metadata, but never treat a partial
+						// verification as proof that two packages share a signer.
+						if (!name.startsWith("META-INF/")) allEntriesSigned = false;
 					} else if (certs == null) {
 						certs = localCerts;
 					} else {
@@ -737,6 +742,7 @@ public class PackageParser {
 					pkg.mSignatures[i] = new Signature(
 					    certs[i].getEncoded());
 				}
+				pkg.signatureSchemeVersion = SigningInfo.VERSION_JAR;
 			} else if (collectSigningBlockCertificates(pkg)) {
 				return true;
 			} else {
@@ -750,6 +756,8 @@ public class PackageParser {
 			for (int i = 0; i < certs.length; i++) {
 				pkg.mSigningKeys.add(certs[i].getPublicKey());
 			}
+			if (checkedManifest && allEntriesSigned)
+				pkg.verifiedSignatures = pkg.mSignatures.clone();
 
 		} catch (CertificateEncodingException e) {
 			Slog.w(TAG, "Exception reading " + mArchiveSourcePath, e);
@@ -775,51 +783,29 @@ public class PackageParser {
 	 * @param flags Special parse flags
 	 * @return PackageLite object with package information or null on failure.
 	 */
-	public static PackageLite parsePackageLite(String packageFilePath, int flags) { /*
-	     AssetManager assmgr = null;
-	     final XmlResourceParser parser;
-	     final Resources res;
-	     try {
-		 assmgr = new AssetManager();
-		 assmgr.setConfiguration(0, 0, null, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-			 Build.VERSION.RESOURCES_SDK_INT);
-
-		 int cookie = assmgr.addAssetPath(packageFilePath);
-		 if (cookie == 0) {
-		     return null;
-		 }
-
-		 final DisplayMetrics metrics = new DisplayMetrics();
-		 metrics.setToDefaults();
-		 res = new Resources(assmgr, metrics, null);
-		 parser = assmgr.openXmlResourceParser(cookie, ANDROID_MANIFEST_FILENAME);
-	     } catch (Exception e) {
-		 if (assmgr != null) assmgr.close();
-		 Slog.w(TAG, "Unable to read AndroidManifest.xml of "
-			 + packageFilePath, e);
-		 return null;
-	     }
-
-	     final AttributeSet attrs = parser;
-	     final String errors[] = new String[1];
-	     PackageLite packageLite = null;
-	     try {
-		 packageLite = parsePackageLite(res, parser, attrs, flags, errors);
-	     } catch (IOException e) {
-		 Slog.w(TAG, packageFilePath, e);
-	     } catch (XmlPullParserException e) {
-		 Slog.w(TAG, packageFilePath, e);
-	     } finally {
-		 if (parser != null) parser.close();
-		 if (assmgr != null) assmgr.close();
-	     }
-	     if (packageLite == null) {
-		 Slog.e(TAG, "parsePackageLite error: " + errors[0]);
-		 return null;
-	     }
-	     return packageLite;
-	 */
-		return null;
+	public static PackageLite parsePackageLite(String packageFilePath, int flags) {
+		if (packageFilePath == null) return null;
+		File apk = new File(packageFilePath);
+		if (!apk.isFile() || ((flags & PARSE_MUST_BE_APK) != 0 && !isPackageFilename(apk.getName())))
+			return null;
+		// Read the exact archive entry. The regular asset search can fall back
+		// to the framework manifest if an APK has no AndroidManifest.xml.
+		try (java.util.zip.ZipFile archive = new java.util.zip.ZipFile(apk)) {
+			ZipEntry manifest = archive.getEntry(ANDROID_MANIFEST_FILENAME);
+			if (manifest == null || manifest.getSize() < 8 || manifest.getSize() > 16 * 1024 * 1024)
+				return null;
+			byte[] bytes = new byte[(int)manifest.getSize()];
+			try (java.io.DataInputStream in = new java.io.DataInputStream(archive.getInputStream(manifest))) {
+				in.readFully(bytes);
+			}
+			try (android.content.res.XmlBlock block = new android.content.res.XmlBlock(bytes);
+			     XmlResourceParser parser = block.newParser()) {
+				return parsePackageLite(Resources.getSystem(), parser, parser, flags, new String[1]);
+			}
+		} catch (IOException | XmlPullParserException | RuntimeException e) {
+			Slog.w(TAG, "Unable to read AndroidManifest.xml of " + packageFilePath, e);
+			return null;
+		}
 	}
 
 	private static String validateName(String name, boolean requiresSeparator) {
@@ -2148,15 +2134,7 @@ public class PackageParser {
 				}
 
 			} else if (parser.getName().equals("property")) {
-				// AOSP ParsingPackageUtils: <property> of the application, kept by name for
-				// PackageManager.getProperty(name, packageName)
-				PackageManager.Property property = parseProperty(res, parser, attrs, owner.packageName, outError);
-				if (property == null && outError[0] != null) {
-					mParseError = PackageManager.INSTALL_PARSE_FAILED_MANIFEST_MALFORMED;
-					return false;
-				}
-				if (property != null)
-					owner.mProperties.put(property.getName(), property);
+				if (!readProperty(res, parser, attrs, owner, null, outError)) return false;
 
 			} else if (tagName.equals("library")) {
 				sa = res.obtainAttributes(attrs,
@@ -2349,6 +2327,8 @@ public class PackageParser {
 				owner.activities.add(a);
 				parsedComponent = a.info;
 
+			} else if (tagName.equals("property")) {
+				if (!readProperty(res, parser, attrs, owner, null, outError)) return false;
 			} else if (parser.getName().equals("meta-data")) {
 				// note: application meta-data is stored off to the side, so it can
 				// remain null in the primary copy (we like to avoid extra copies because
@@ -2777,6 +2757,8 @@ public class PackageParser {
 				} else {
 					a.intents.add(intent);
 				}
+			} else if (parser.getName().equals("property")) {
+				if (!readProperty(res, parser, attrs, owner, a.className, outError)) return null;
 			} else if (parser.getName().equals("meta-data")) {
 				if ((a.metaData = parseMetaData(res, parser, attrs, a.metaData,
 				                                outError))
@@ -2946,6 +2928,8 @@ public class PackageParser {
 				} else {
 					a.intents.add(intent);
 				}
+			} else if (parser.getName().equals("property")) {
+				if (!readProperty(res, parser, attrs, owner, a.className, outError)) return null;
 			} else if (parser.getName().equals("meta-data")) {
 				if ((a.metaData = parseMetaData(res, parser, attrs, a.metaData,
 				                                outError))
@@ -3115,6 +3099,8 @@ public class PackageParser {
 				}
 				outInfo.info.metaData = outInfo.metaData;
 
+			} else if (parser.getName().equals("property")) {
+				if (!readProperty(res, parser, attrs, outInfo.owner, outInfo.className, outError)) return false;
 			} else if (parser.getName().equals("grant-uri-permission")) {
 				TypedArray sa = res.obtainAttributes(attrs,
 				                                     com.android.internal.R.styleable.AndroidManifestGrantUriPermission);
@@ -3308,6 +3294,9 @@ public class PackageParser {
 		}
 
 		s.info.flags = 0;
+		s.info.mForegroundServiceType = sa.getInt(
+		    com.android.internal.R.styleable.AndroidManifestService_foregroundServiceType,
+		    ServiceInfo.FOREGROUND_SERVICE_TYPE_NONE);
 		if (sa.getBoolean(
 			com.android.internal.R.styleable.AndroidManifestService_stopWithTask,
 			false)) {
@@ -3364,6 +3353,8 @@ public class PackageParser {
 				} else {
 					s.intents.add(intent);
 				}
+			} else if (parser.getName().equals("property")) {
+				if (!readProperty(res, parser, attrs, owner, s.className, outError)) return null;
 			} else if (parser.getName().equals("meta-data")) {
 				if ((s.metaData = parseMetaData(res, parser, attrs, s.metaData,
 				                                outError))
@@ -3483,10 +3474,23 @@ public class PackageParser {
 		return data;
 	}
 
+	private boolean readProperty(Resources res, XmlPullParser parser, AttributeSet attrs,
+	                             Package owner, String className, String[] outError)
+	    throws XmlPullParserException, IOException {
+		PackageManager.Property property = parseProperty(res, parser, attrs, owner.packageName, className, outError);
+		if (property != null) {
+			owner.addProperty(property);
+		} else if (outError[0] != null) {
+			mParseError = PackageManager.INSTALL_PARSE_FAILED_MANIFEST_MALFORMED;
+			return false;
+		}
+		return true;
+	}
+
 	/* AOSP ParsingPackageUtils.parseMetaData() for <property>: android:resource gives a resource id, else
 	 * android:value a string, boolean, integer or float, as for <meta-data> */
 	private PackageManager.Property parseProperty(Resources res, XmlPullParser parser, AttributeSet attrs,
-	                                              String packageName, String[] outError)
+	                                              String packageName, String className, String[] outError)
 	    throws XmlPullParserException, IOException {
 		TypedArray sa = res.obtainAttributes(attrs, com.android.internal.R.styleable.AndroidManifestProperty);
 		try {
@@ -3498,7 +3502,7 @@ public class PackageParser {
 			name = name.intern();
 			TypedValue v = sa.peekValue(com.android.internal.R.styleable.AndroidManifestProperty_resource);
 			if (v != null && v.resourceId != 0)
-				return new PackageManager.Property(name, v.resourceId, true, packageName, null);
+				return new PackageManager.Property(name, v.resourceId, true, packageName, className);
 			v = sa.peekValue(com.android.internal.R.styleable.AndroidManifestProperty_value);
 			if (v == null) {
 				outError[0] = "<property> requires an android:value or android:resource attribute";
@@ -3506,13 +3510,13 @@ public class PackageParser {
 			}
 			if (v.type == TypedValue.TYPE_STRING) {
 				CharSequence cs = v.coerceToString();
-				return new PackageManager.Property(name, cs != null ? cs.toString() : null, packageName, null);
+				return new PackageManager.Property(name, cs != null ? cs.toString() : null, packageName, className);
 			} else if (v.type == TypedValue.TYPE_INT_BOOLEAN) {
-				return new PackageManager.Property(name, v.data != 0, packageName, null);
+				return new PackageManager.Property(name, v.data != 0, packageName, className);
 			} else if (v.type >= TypedValue.TYPE_FIRST_INT && v.type <= TypedValue.TYPE_LAST_INT) {
-				return new PackageManager.Property(name, v.data, false, packageName, null);
+				return new PackageManager.Property(name, v.data, false, packageName, className);
 			} else if (v.type == TypedValue.TYPE_FLOAT) {
-				return new PackageManager.Property(name, v.getFloat(), packageName, null);
+				return new PackageManager.Property(name, v.getFloat(), packageName, className);
 			}
 			Slog.w(TAG, "<property> only supports string, integer, float, color, boolean, and resource reference types: " + parser.getName() + " at " + mArchiveSourcePath + " " + parser.getPositionDescription());
 			return null; // skipped as the non-rigid parser does for <meta-data>
@@ -3628,6 +3632,24 @@ public class PackageParser {
 		public Bundle mAppMetaData = null;
 		/* the application's <property> elements by name (AOSP ParsingPackage.getProperties()) */
 		public final HashMap<String, PackageManager.Property> mProperties = new HashMap<>();
+		private Map<String, Map<String, PackageManager.Property>> componentProperties;
+
+		void addProperty(PackageManager.Property property) {
+			String className = property.getClassName();
+			if (className == null) {
+				mProperties.put(property.getName(), property);
+				return;
+			}
+			if (componentProperties == null) componentProperties = new HashMap<>();
+			componentProperties.computeIfAbsent(className, key -> new HashMap<>())
+			    .put(property.getName(), property);
+		}
+
+		PackageManager.Property componentProperty(String name, String className) {
+			if (componentProperties == null) return null;
+			Map<String, PackageManager.Property> properties = componentProperties.get(className);
+			return properties != null ? properties.get(name) : null;
+		}
 
 		// If this is a 3rd party app, this is the path of the zip file.
 		public String mPath;
@@ -3646,6 +3668,25 @@ public class PackageParser {
 
 		// Signatures that were read from the package.
 		public Signature mSignatures[];
+		private int signatureSchemeVersion;
+		private Signature[] verifiedSignatures;
+
+		// Verification covers the base archive only. Never use extracted signing
+		// blocks, manifest-only reads or compatibility overrides to establish trust.
+		private boolean hasVerifiedSigners() {
+			if (verifiedSignatures == null || !Signature.areExactMatch(verifiedSignatures, mSignatures))
+				return false;
+			if (applicationInfo.splitSourceDirs != null && applicationInfo.splitSourceDirs.length != 0)
+				return false;
+			// Parsed-only entries have no splitSourceDirs. The launcher keeps
+			// their other archives next to the base APK.
+			return mScanPath == null || !new File(mScanPath.replaceFirst("\\.apk$", ".splits")).isDirectory();
+		}
+
+		boolean verifiedSignersMatch(Package other) {
+			return hasVerifiedSigners() && other.hasVerifiedSigners()
+			    && Signature.areExactMatch(verifiedSignatures, other.verifiedSignatures);
+		}
 
 		// For use by package manager service for quick lookup of
 		// preferred up order.

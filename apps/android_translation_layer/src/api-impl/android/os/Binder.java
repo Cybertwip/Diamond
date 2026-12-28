@@ -106,10 +106,20 @@ public class Binder implements IBinder {
 	protected void dump(FileDescriptor fd, PrintWriter fout, String[] args) {
 	}
 
-	/* AOSP Binder.onTransact() without dump, shell command and sysprops transactions */
+	/* DUMP_TRANSACTION receives its own descriptor through ATLBinderConnection.
+	 * The asynchronous variant runs here on the one-way dispatch thread. */
 	protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
 		if (code == INTERFACE_TRANSACTION) {
 			reply.writeString(getInterfaceDescriptor());
+			return true;
+		}
+		if (code == DUMP_TRANSACTION) {
+			try (ParcelFileDescriptor output = data.readFileDescriptor()) {
+				if (output != null) dump(output.getFileDescriptor(), data.createStringArray());
+			} catch (java.io.IOException error) {
+				throw new RemoteException(error.getMessage());
+			}
+			if (reply != null) reply.writeNoException();
 			return true;
 		}
 		return false;

@@ -61,6 +61,28 @@ public class ServiceInfo extends ComponentInfo implements android.os.Parcelable 
 	 */
 	public int flags;
 
+	public static final int FOREGROUND_SERVICE_TYPE_MANIFEST = -1;
+	public static final int FOREGROUND_SERVICE_TYPE_NONE = 0;
+	public static final int FOREGROUND_SERVICE_TYPE_DATA_SYNC = 1;
+	public static final int FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK = 1 << 1;
+	public static final int FOREGROUND_SERVICE_TYPE_PHONE_CALL = 1 << 2;
+	public static final int FOREGROUND_SERVICE_TYPE_LOCATION = 1 << 3;
+	public static final int FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE = 1 << 4;
+	public static final int FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION = 1 << 5;
+	public static final int FOREGROUND_SERVICE_TYPE_CAMERA = 1 << 6;
+	public static final int FOREGROUND_SERVICE_TYPE_MICROPHONE = 1 << 7;
+	public static final int FOREGROUND_SERVICE_TYPE_HEALTH = 1 << 8;
+	public static final int FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING = 1 << 9;
+	public static final int FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED = 1 << 10;
+	public static final int FOREGROUND_SERVICE_TYPE_SHORT_SERVICE = 1 << 11;
+	public static final int FOREGROUND_SERVICE_TYPE_FILE_MANAGEMENT = 1 << 12;
+	public static final int FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING = 1 << 13;
+	public static final int FOREGROUND_SERVICE_TYPE_SPECIAL_USE = 1 << 30;
+
+	int mForegroundServiceType;
+
+	public int getForegroundServiceType() { return mForegroundServiceType; }
+
 	public ServiceInfo() {
 	}
 
@@ -68,6 +90,7 @@ public class ServiceInfo extends ComponentInfo implements android.os.Parcelable 
 		super(orig);
 		permission = orig.permission;
 		flags = orig.flags;
+		mForegroundServiceType = orig.mForegroundServiceType;
 	}
 
 	public void dump(Printer pw, String prefix) {
@@ -80,8 +103,7 @@ public class ServiceInfo extends ComponentInfo implements android.os.Parcelable 
 		return "ServiceInfo{" + Integer.toHexString(System.identityHashCode(this)) + " " + name + "}";
 	}
 
-	/* AOSP ServiceInfo.writeToParcel()/ServiceInfo(Parcel)/CREATOR (Android 16): the fields ATL has, in AOSP order.
-	 * Not parcelled (no such field or helper in ATL): mForegroundServiceType */
+	/* AOSP ServiceInfo.writeToParcel()/ServiceInfo(Parcel)/CREATOR (Android 16). */
 	public int describeContents() {
 		return 0;
 	}
@@ -91,12 +113,14 @@ public class ServiceInfo extends ComponentInfo implements android.os.Parcelable 
 		super.writeToParcel(dest, parcelableFlags);
 		dest.writeString8(permission);
 		dest.writeInt(flags);
+		dest.writeInt(mForegroundServiceType);
 	}
 
 	private ServiceInfo(android.os.Parcel source) {
 		super(source);
 		permission = source.readString8();
 		flags = source.readInt();
+		mForegroundServiceType = source.readInt();
 	}
 
 	public static final android.os.Parcelable.Creator<ServiceInfo> CREATOR = new android.os.Parcelable.Creator<ServiceInfo>() {

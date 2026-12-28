@@ -5,6 +5,7 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.pm.ConfigurationInfo;
 import android.graphics.Bitmap;
+import android.graphics.drawable.Icon;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.os.Debug;
@@ -61,8 +62,8 @@ public class ActivityManager {
 		}
 	}
 
-	/* the entry of the task in the list of recent apps; ATL has no such list, the window has its own title */
-	public static class TaskDescription {
+	/* The process's task record is distinct from its desktop window title. */
+	public static class TaskDescription implements Parcelable {
 		private String mLabel;
 		private android.graphics.drawable.Icon mIcon;
 		private int mColorPrimary;
@@ -115,8 +116,6 @@ public class ActivityManager {
 			}
 		}
 
-		/* AOSP: the label, icon and colors are kept for the system's recents list; ATL has none (the desktop
-		 * window has its own title), so nothing reads them but the getters */
 		public TaskDescription(String label, android.graphics.drawable.Icon icon, int colorPrimary, int colorBackground, int statusBarColor, int navigationBarColor) {
 			mLabel = label;
 			mIcon = icon;
@@ -187,6 +186,49 @@ public class ActivityManager {
 		public void setNavigationBarColor(int navigationBarColor) { mNavigationBarColor = navigationBarColor; }
 
 		public void setIcon(android.graphics.drawable.Icon icon) { mIcon = icon; }
+
+		@Deprecated public Bitmap getIcon() { return getInMemoryIcon(); }
+		public Bitmap getInMemoryIcon() {
+			return mIcon != null && mIcon.getType() == Icon.TYPE_BITMAP ? mIcon.getBitmap() : null;
+		}
+		public Icon getRawIcon() { return mIcon; }
+		public int getIconResource() {
+			return mIcon != null && mIcon.getType() == Icon.TYPE_RESOURCE ? mIcon.getResId() : 0;
+		}
+		public String getIconResourcePackage() {
+			return mIcon != null && mIcon.getType() == Icon.TYPE_RESOURCE ? mIcon.getResPackage() : "";
+		}
+
+		@Override public int describeContents() { return 0; }
+
+		@Override public void writeToParcel(Parcel dest, int flags) {
+			dest.writeInt(mLabel == null ? 0 : 1);
+			if (mLabel != null) dest.writeString(mLabel);
+			Bitmap bitmap = getInMemoryIcon();
+			dest.writeTypedObject(bitmap != null && bitmap.isRecycled() ? null : mIcon, 0);
+			dest.writeInt(mColorPrimary);
+			dest.writeInt(mColorBackground);
+			dest.writeInt(mStatusBarColor);
+			dest.writeInt(mNavigationBarColor);
+		}
+
+		public void readFromParcel(Parcel source) {
+			mLabel = source.readInt() != 0 ? source.readString() : null;
+			mIcon = source.readTypedObject(Icon.CREATOR);
+			mColorPrimary = source.readInt();
+			mColorBackground = source.readInt();
+			mStatusBarColor = source.readInt();
+			mNavigationBarColor = source.readInt();
+		}
+
+		public static final Parcelable.Creator<TaskDescription> CREATOR = new Parcelable.Creator<TaskDescription>() {
+			@Override public TaskDescription createFromParcel(Parcel source) {
+				TaskDescription description = new TaskDescription();
+				description.readFromParcel(source);
+				return description;
+			}
+			@Override public TaskDescription[] newArray(int size) { return new TaskDescription[size]; }
+		};
 	}
 
 	/* the app's processes (android:process, see ATLProcess); a process started by the main process knows itself */

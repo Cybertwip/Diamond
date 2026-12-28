@@ -1,11 +1,57 @@
 package android.media.tv.ad;
 
-/* AOSP frameworks/base/media/java/android/media/tv/ad/TvAdManager.java (public API surface; no backing service in ATL, bodies follow the AOSP no-service path) */
+import android.app.ActivityThread;
+import android.content.Context;
+import android.media.tv.TvServiceConnection;
+import android.os.Bundle;
+
+import java.util.List;
+import java.util.Objects;
+import java.util.concurrent.Executor;
+
 public final class TvAdManager {
-    public java.util.List<android.media.tv.ad.TvAdServiceInfo> getTvAdServiceList() { return new java.util.ArrayList<>(); }
-    public void registerCallback(java.util.concurrent.Executor arg0, android.media.tv.ad.TvAdManager.TvAdServiceCallback arg1) {  }
-    public void sendAppLinkCommand(String arg0, android.os.Bundle arg1) {  }
-    public void unregisterCallback(android.media.tv.ad.TvAdManager.TvAdServiceCallback arg0) {  }
+    private final Context context;
+
+    public TvAdManager() { this(null); }
+
+    private TvAdManager(Context context) { this.context = context; }
+
+    private Context context() {
+        return context == null ? ActivityThread.currentApplication() : context;
+    }
+
+    /** @hide Only offer the manager for a local provider with valid service metadata. */
+    public static TvAdManager forContext(Context context) {
+        TvAdManager manager = new TvAdManager(context);
+        return manager.getTvAdServiceList().isEmpty() ? null : manager;
+    }
+
+    private final TvServiceConnection.Catalog<TvAdServiceInfo, TvAdServiceCallback> services =
+            new TvServiceConnection.Catalog<>(TvAdService.class, TvAdServiceInfo::new,
+                    TvAdServiceCallback::onAdServiceAdded,
+                    TvAdServiceCallback::onAdServiceRemoved);
+
+    public List<TvAdServiceInfo> getTvAdServiceList() {
+        return services.list(context());
+    }
+
+    public void registerCallback(Executor executor, TvAdServiceCallback callback) {
+        Objects.requireNonNull(callback);
+        Objects.requireNonNull(executor);
+        getTvAdServiceList();
+        services.callbacks.add(callback, executor);
+    }
+
+    public void unregisterCallback(TvAdServiceCallback callback) {
+        services.callbacks.remove(callback);
+    }
+
+    public void sendAppLinkCommand(String serviceId, Bundle command) {
+        Bundle copy = new Bundle(command);
+        TvServiceConnection.send(context(), TvAdService.class,
+                serviceId, service -> service.onAppLinkCommand(copy));
+    }
+
     public static final String ACTION_APP_LINK_COMMAND = "android.media.tv.ad.action.APP_LINK_COMMAND";
     public static final String APP_LINK_KEY_BACK_URI = "back_uri";
     public static final String APP_LINK_KEY_CLASS_NAME = "class_name";

@@ -1,20 +1,23 @@
 package com.android.server.wifi;
 
 import android.atl.annotation.Export;
+import android.net.DhcpInfo;
 import android.net.wifi.ScanResult;
 import android.net.wifi.SupplicantState;
 import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiSsid;
 
+import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileReader;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.net.Inet4Address;
 import java.net.InetAddress;
+import java.net.InterfaceAddress;
 import java.net.NetworkInterface;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Enumeration;
 import java.util.List;
 
 /*
@@ -83,7 +86,8 @@ public final class NetworkManagerWifi {
 	private static final int RADIO_RSSI = RADIO_STATE + 2;
 	private static final int RADIO_STANDARD = RADIO_STATE + 3;
 	private static final int RADIO_SECURITY = RADIO_STATE + 4;
-	private static final int RADIO_COUNT = RADIO_STATE + 5;
+	private static final int RADIO_PREFIX = RADIO_STATE + 5;
+	private static final int RADIO_COUNT = RADIO_STATE + 6;
 	private static final SupplicantState[] PHASES = {
 		SupplicantState.INTERFACE_DISABLED, SupplicantState.DISCONNECTED, SupplicantState.SCANNING,
 		SupplicantState.ASSOCIATING, SupplicantState.ASSOCIATED, SupplicantState.FOUR_WAY_HANDSHAKE,
@@ -103,10 +107,26 @@ public final class NetworkManagerWifi {
 
 	/** the device's values (DEVICE_*), all 0 when it went away */
 	public static int[] getDevice() {
-		if (DIAMOND && !isPresent())
-			return getRadio();
+		if (usesDashboard())
+			return getRadio().clone();
 		int[] values = isPresent() ? nativeGetDevice() : null;
 		return values != null && values.length == DEVICE_COUNT ? values : new int[DEVICE_COUNT];
+	}
+
+	static boolean usesDashboard() { return DIAMOND && !isPresent(); }
+
+	/* Capability probes do not need an entire WifiInfo or an address object.
+	 * Return only the requested scalar from the immutable dashboard snapshot. */
+	public static int getActiveFrequency() {
+		return usesDashboard() ? getRadio()[RADIO_FREQUENCY] : getConnectionInfo(getDevice()).getFrequency();
+	}
+
+	public static int getActiveStandard() {
+		return usesDashboard() ? getRadio()[RADIO_STANDARD] : getConnectionInfo(getDevice()).getWifiStandard();
+	}
+
+	public static int getActiveSecurityType() {
+		return usesDashboard() ? getRadio()[RADIO_SECURITY] : getConnectionInfo(getDevice()).getCurrentSecurityType();
 	}
 
 	// See dashboard wifi.rs. The root-owned, read-only record never contains an
@@ -114,19 +134,19 @@ public final class NetworkManagerWifi {
 	private static synchronized int[] getRadio() {
 		long now = android.os.SystemClock.elapsedRealtime();
 		if (radio != null && now < refreshAt)
-			return radio.clone();
+			return radio;
 		boolean enabled = false;
 		int ipv4 = 0;
+		int prefix = 0;
 		try {
 			NetworkInterface wifi = NetworkInterface.getByName("wlan0");
 			if (wifi != null && wifi.isUp()) {
 				enabled = true;
-				Enumeration<InetAddress> addresses = wifi.getInetAddresses();
-				while (addresses.hasMoreElements()) {
-					InetAddress address = addresses.nextElement();
+				for (InterfaceAddress binding : wifi.getInterfaceAddresses()) {
+					InetAddress address = binding.getAddress();
 					if (address instanceof Inet4Address && !address.isLinkLocalAddress() && !address.isLoopbackAddress()) {
-						for (byte b : address.getAddress())
-							ipv4 = (ipv4 << 8) | (b & 255);
+						ipv4 = com.android.net.module.util.Inet4AddressUtils.inet4AddressToIntHTH((Inet4Address)address);
+						prefix = binding.getNetworkPrefixLength();
 						break;
 					}
 				}
@@ -134,8 +154,53 @@ public final class NetworkManagerWifi {
 		} catch (IOException | SecurityException ignored) {
 		}
 		radio = parseRadio(readRadio(), enabled, ipv4);
+		radio[RADIO_PREFIX] = prefix;
 		refreshAt = now + 500;
-		return radio.clone();
+		return radio;
+	}
+
+	public static DhcpInfo getDhcpInfo() {
+		DhcpInfo info = new DhcpInfo();
+		if (!usesDashboard()) {
+			info.ipAddress = getConnectionInfo(getDevice()).getIpAddress();
+			return info;
+		}
+		int[] link = getRadio();
+		if (link[DEVICE_IPV4] == 0) return info;
+		info.ipAddress = Integer.reverseBytes(link[DEVICE_IPV4]);
+		info.netmask = prefixToDhcpMask(link[RADIO_PREFIX]);
+		try (BufferedReader routes = new BufferedReader(new FileReader("/proc/net/route"))) {
+			info.gateway = wlanGateway(routes);
+		} catch (IOException | SecurityException ignored) {}
+		return info;
+	}
+
+	static int prefixToDhcpMask(int prefix) {
+		return prefix > 0 && prefix <= 32 ? Integer.reverseBytes(-1 << (32 - prefix)) : 0;
+	}
+
+	/* Linux on little-endian Diamond boards reports /proc/net/route in the
+	 * same byte order as DhcpInfo. Ethernet may own a lower-metric default. */
+	static int wlanGateway(BufferedReader routes) throws IOException {
+		long best = Long.MAX_VALUE;
+		int gateway = 0;
+		for (String line; (line = routes.readLine()) != null;) {
+			if (!line.startsWith("wlan0")) continue;
+			String[] fields = line.split("\\s+");
+			if (fields.length < 8 || !"wlan0".equals(fields[0]) || !"00000000".equals(fields[1])
+			    || !"00000000".equals(fields[7]) || fields[2].length() != 8) continue;
+			try {
+				int flags = Integer.parseInt(fields[3], 16);
+				if ((flags & 0x203) != 3) continue; // RTF_UP | RTF_GATEWAY, not RTF_REJECT
+				long metric = Long.parseLong(fields[6]);
+				int addr = Integer.parseUnsignedInt(fields[2], 16);
+				if (metric >= 0 && metric < best && addr != 0) {
+					best = metric;
+					gateway = addr;
+				}
+			} catch (NumberFormatException ignored) {}
+		}
+		return gateway;
 	}
 
 	private static String readRadio() {

@@ -240,6 +240,14 @@ public class Window {
 				}
 			}
 
+			@Override public boolean showContextMenuForChild(View child) {
+				return WindowManagerImpl.showMenu(child, Float.NaN, Float.NaN);
+			}
+
+			@Override public boolean showContextMenuForChild(View child, float x, float y) {
+				return WindowManagerImpl.showMenu(child, x, y);
+			}
+
 			/* AOSP DecorView: the action modes the views start end here (startActionModeForChild()) */
 			@Override
 			public ActionMode startActionModeForChild(View originalView, ActionMode.Callback callback) {
@@ -457,7 +465,7 @@ public class Window {
 	private com.android.internal.widget.floatingtoolbar.FloatingToolbar mFloatingToolbar;
 	private android.animation.ObjectAnimator mFadeAnim;
 
-	private ActionMode startDecorActionMode(View originatingView, ActionMode.Callback callback, int type) {
+	final ActionMode startDecorActionMode(View originatingView, ActionMode.Callback callback, int type) {
 		ActionMode.Callback2 wrappedCallback = new ActionModeCallback2Wrapper(callback);
 		ActionMode mode = null;
 		if (getCallback() != null) {
@@ -1598,7 +1606,17 @@ public class Window {
 		dispatchWindowAttributesChanged(params);
 	}
 
-	public void setDecorFitsSystemWindows(boolean fits) {}
+	private boolean mDecorFitsSystemWindows = true;
+
+	public void setDecorFitsSystemWindows(boolean fits) {
+		if (mDecorFitsSystemWindows == fits) return;
+		mDecorFitsSystemWindows = fits;
+		if (decorView != null) requestApplyInsets();
+	}
+
+	boolean decorFitsSystemWindows() {
+		return mDecorFitsSystemWindows;
+	}
 
 	public WindowInsetsController getInsetsController() {
 		if (insetsController == null)

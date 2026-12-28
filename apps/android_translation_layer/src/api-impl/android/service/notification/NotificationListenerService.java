@@ -8,7 +8,11 @@ import android.app.NotificationChannel;
 import android.app.NotificationChannelGroup;
 import android.app.NotificationManager;
 import android.content.pm.ShortcutInfo;
+import android.content.pm.PackageManager;
+import android.os.Bundle;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.os.Parcel;
 import android.os.Parcelable;
 import android.os.UserHandle;
@@ -17,12 +21,10 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.CopyOnWriteArrayList;
 
-/* AOSP NotificationListenerService as far as it can be used without the NotificationManagerService, which
- * binds a listener only after the user granted it notification access in the settings (ATL has no such
- * setting: NotificationManager.isNotificationListenerAccessGranted() is false). Nobody binds the service,
- * so every call takes the path AOSP has for a listener that is not bound (isBound() false): nothing is
- * done and null/0 comes back */
+/* The local notification manager only tracks notifications of the primary app.
+ * Binding a service and granting it notification access are separate operations. */
 public abstract class NotificationListenerService extends Service {
 	public static final String SERVICE_INTERFACE = "android.service.notification.NotificationListenerService";
 	public static final int REASON_CLICK = 1;
@@ -61,6 +63,8 @@ public abstract class NotificationListenerService extends Service {
 	public static final int FLAG_FILTER_TYPE_ALERTING = 2;
 	public static final int FLAG_FILTER_TYPE_SILENT = 4;
 	public static final int FLAG_FILTER_TYPE_ONGOING = 8;
+	public static final int TRIM_FULL = 0;
+	public static final int TRIM_LIGHT = 1;
 	public static final int NOTIFICATION_CHANNEL_OR_GROUP_ADDED = 1;
 	public static final int NOTIFICATION_CHANNEL_OR_GROUP_UPDATED = 2;
 	public static final int NOTIFICATION_CHANNEL_OR_GROUP_DELETED = 3;
@@ -73,8 +77,7 @@ public abstract class NotificationListenerService extends Service {
 	public static final int SUPPRESSED_EFFECT_SCREEN_ON = NotificationManager.Policy.SUPPRESSED_EFFECT_SCREEN_ON;
 	public static final String META_DATA_DEFAULT_FILTER_TYPES = "android.service.notification.default_filter_types";
 
-	/* AOSP NotificationListenerService.RankingMap: the rankings of the active notifications, none here unless
-	 * built from Rankings */
+	/* AOSP NotificationListenerService.RankingMap: the rankings of the active notifications */
 	public static class RankingMap implements Parcelable {
 		private ArrayList<String> mOrderedKeys = new ArrayList<>();
 		private HashMap<String, Ranking> mRankings = new HashMap<>();
@@ -567,30 +570,40 @@ public abstract class NotificationListenerService extends Service {
 		// optional
 	}
 
-	/* AOSP: each of these returns unless isBound(), nobody binds the service here */
+	/* Channel administration additionally requires a companion device association
+	 * or notification assistant role. Neither is provided by listener access. */
+	private void checkChannelAccess() {
+		if (atlApproved()) throw new SecurityException("android.permission.MANAGE_NOTIFICATIONS");
+	}
+
 	public final NotificationChannel createConversationNotificationChannelForPackage(String pkg, UserHandle user,
 	                                                                                 String parentChannelId,
 	                                                                                 String conversationId) {
-		if (!isBound()) return null;
+		checkChannelAccess();
 		return null;
 	}
 
 	public final List<NotificationChannelGroup> getNotificationChannelGroups(String pkg, UserHandle user) {
-		if (!isBound()) return null;
+		checkChannelAccess();
 		return null;
 	}
 
 	public final List<NotificationChannel> getNotificationChannels(String pkg, UserHandle user) {
-		if (!isBound()) return null;
+		checkChannelAccess();
 		return null;
 	}
 
 	public final void updateNotificationChannel(String pkg, UserHandle user, NotificationChannel channel) {
-		if (!isBound()) return;
+		checkChannelAccess();
 	}
 
 	public final void migrateNotificationFilter(int defaultTypes, List<String> disallowedPkgs) {
-		if (!isBound()) return;
+		if (!atlApproved()) return;
+		Filter filter = this.filter;
+		if (filter != null && filter.migrate(defaultTypes, disallowedPkgs)) {
+			StatusBarNotification[] snapshot = manager.getActiveNotifications();
+			dispatch(null, 0, snapshot);
+		}
 	}
 
 	public void onListenerHintsChanged(int hints) {
@@ -601,28 +614,253 @@ public abstract class NotificationListenerService extends Service {
 		// optional
 	}
 
-	public final void cancelNotification(String pkg, String tag, int id) {}
+	/* A single visibility decision governs enumeration, commands, callbacks and rankings. */
+	static final class Filter {
+		final String pkg;
+		final UserHandle user;
+		private final int disabled;
+		private final boolean manifestTypes;
+		private boolean migrated;
+		private volatile int types;
 
-	public final void cancelNotification(String key) {}
+		Filter(String pkg, UserHandle user, Bundle metadata) {
+			this.pkg = pkg;
+			this.user = user;
+			manifestTypes = metadata != null && metadata.containsKey(META_DATA_DEFAULT_FILTER_TYPES);
+			disabled = metadata == null ? 0 : parseTypes(metadata.get(META_DATA_DISABLED_FILTER_TYPES));
+			types = (manifestTypes ? parseTypes(metadata.get(META_DATA_DEFAULT_FILTER_TYPES)) : 15) & ~disabled;
+		}
+
+		static int parseTypes(Object value) {
+			if (value == null) return 0;
+			int result = 0;
+			for (String part : value.toString().split("[|,]")) {
+				switch (part.trim()) {
+				case "ongoing": result |= FLAG_FILTER_TYPE_ONGOING; break;
+				case "conversations": result |= FLAG_FILTER_TYPE_CONVERSATIONS; break;
+				case "alerting": result |= FLAG_FILTER_TYPE_ALERTING; break;
+				case "silent": result |= FLAG_FILTER_TYPE_SILENT; break;
+				default:
+					try { result |= Integer.parseInt(part.trim()); }
+					catch (NumberFormatException ignored) {}
+				}
+			}
+			return result;
+		}
+
+		synchronized boolean migrate(int defaults, List<String> excluded) {
+			if (migrated) return false;
+			migrated = true;
+			if (excluded != null && excluded.contains(pkg)) types = 0;
+			else if (!manifestTypes) types = defaults & ~disabled;
+			return true;
+		}
+
+		boolean accepts(StatusBarNotification item) {
+			if (!pkg.equals(item.getPackageName()) || !user.equals(item.getUser())) return false;
+			Notification n = item.getNotification();
+			int importance = NotificationManager.atlImportance(n);
+			int type;
+			if (item.isOngoing() && importance > NotificationManager.IMPORTANCE_MIN)
+				type = FLAG_FILTER_TYPE_ONGOING;
+			else if (Notification.CATEGORY_MESSAGE.equals(n.category) && n.getShortcutId() != null)
+				type = FLAG_FILTER_TYPE_CONVERSATIONS;
+			else type = importance >= NotificationManager.IMPORTANCE_DEFAULT ?
+			    FLAG_FILTER_TYPE_ALERTING : FLAG_FILTER_TYPE_SILENT;
+			return (types & type) != 0;
+		}
+
+		StatusBarNotification[] select(StatusBarNotification[] items, String[] keys, int trim) {
+			ArrayList<StatusBarNotification> result = new ArrayList<>();
+			if (keys == null) {
+				for (StatusBarNotification item : items)
+					if (accepts(item)) result.add(copy(item, trim));
+			} else {
+				HashMap<String, StatusBarNotification> index = new HashMap<>();
+				for (StatusBarNotification item : items)
+					if (accepts(item)) index.put(item.getKey(), item);
+				for (String key : keys) {
+					StatusBarNotification item = index.get(key);
+					if (item != null) result.add(copy(item, trim));
+				}
+			}
+			return result.toArray(new StatusBarNotification[0]);
+		}
+
+		RankingMap ranking(StatusBarNotification[] items, int interruptionFilter, int hints) {
+			ArrayList<Ranking> rankings = new ArrayList<>();
+			for (StatusBarNotification item : items) {
+				if (!accepts(item)) continue;
+				Notification n = item.getNotification();
+				NotificationChannel channel = manager.getNotificationChannel(n.getChannelId());
+				Ranking r = new Ranking();
+				r.mKey = item.getKey();
+				r.mChannel = channel;
+				r.mImportance = NotificationManager.atlImportance(n);
+				r.mProposedImportance = NotificationManager.IMPORTANCE_UNSPECIFIED;
+				r.mIsAmbient = r.mImportance < NotificationManager.IMPORTANCE_LOW;
+				r.mVisibilityOverride = Ranking.VISIBILITY_NO_OVERRIDE;
+				r.mOverrideGroupKey = item.getOverrideGroupKey();
+				r.mShowBadge = channel == null || channel.canShowBadge();
+				r.mIsConversation = (channel != null && channel.isConversation() && !channel.isDemoted())
+				    || (Notification.CATEGORY_MESSAGE.equals(n.category) && n.getShortcutId() != null);
+				r.mMatchesInterruptionFilter = interruptionFilter == INTERRUPTION_FILTER_ALL ||
+				    (interruptionFilter == INTERRUPTION_FILTER_ALARMS && Notification.CATEGORY_ALARM.equals(n.category)) ||
+				    (interruptionFilter == INTERRUPTION_FILTER_PRIORITY && channel != null && channel.canBypassDnd());
+				if (!r.mMatchesInterruptionFilter)
+					r.mSuppressedVisualEffects = manager.getConsolidatedNotificationPolicy().suppressedVisualEffects;
+				int suppress = HINT_HOST_DISABLE_EFFECTS | (Notification.CATEGORY_CALL.equals(n.category)
+				    ? HINT_HOST_DISABLE_CALL_EFFECTS : HINT_HOST_DISABLE_NOTIFICATION_EFFECTS);
+				boolean noisy = channel == null ? n.sound != null || n.vibrate != null ||
+				    (n.defaults & (Notification.DEFAULT_SOUND | Notification.DEFAULT_VIBRATE)) != 0
+				    : channel.getSound() != null || channel.shouldVibrate();
+				r.mNoisy = noisy && r.mMatchesInterruptionFilter && (hints & suppress) == 0
+				    && r.mImportance >= NotificationManager.IMPORTANCE_DEFAULT;
+				rankings.add(r);
+			}
+			// posted is insertion ordered and moves updates to the end. Within
+			// an importance level the newest notification ranks first.
+			Collections.reverse(rankings);
+			Collections.sort(rankings, (a, b) -> Integer.compare(b.mImportance, a.mImportance));
+			for (int i = 0; i < rankings.size(); i++) rankings.get(i).mRank = i;
+			return new RankingMap(rankings.toArray(new Ranking[0]));
+		}
+	}
+
+	private static StatusBarNotification copy(StatusBarNotification item, int trim) {
+		return trim == TRIM_LIGHT ? item.cloneLight() : item.clone();
+	}
+
+	private static final NotificationManager manager = new NotificationManager();
+	private static final CopyOnWriteArrayList<NotificationListenerService> listeners = new CopyOnWriteArrayList<>();
+	private NotificationBinding.Endpoint endpoint;
+	private volatile NotificationBinding binding;
+	private volatile boolean connected;
+	private volatile Filter filter;
+	private volatile RankingMap ranking;
+	private volatile int hints;
+	private volatile int trim;
+	private int lastFilter;
+	private Handler handler;
+
+	/** @hide Never authorize from isBound(), which apps can override. */
+	public final boolean atlApproved() {
+		NotificationBinding current = binding;
+		if (!connected || current == null) return false;
+		if (current.approved()) return true;
+		current.close();
+		return false;
+	}
+
+	/** @hide Apply the same filter to commands as to callbacks. */
+	public final boolean atlVisible(StatusBarNotification item) {
+		Filter current = filter;
+		return connected && current != null && current.accepts(item);
+	}
+
+	/** @hide Called under the post lock. No app callbacks or copies unless there is a listener. */
+	public static void atlChanged(StatusBarNotification item, int reason) {
+		if (listeners.isEmpty()) return;
+		StatusBarNotification[] snapshot = manager.getActiveNotifications();
+		for (NotificationListenerService service : listeners)
+			service.dispatch(item, reason, snapshot);
+	}
+
+	private void dispatch(StatusBarNotification item, int reason, StatusBarNotification[] snapshot) {
+		NotificationBinding current = binding;
+		if (current == null || !connected) return;
+		handler.post(() -> {
+			if (binding != current || !atlApproved()) return;
+			if (item != null && !filter.accepts(item)) return;
+			int interruptionFilter = manager.getCurrentInterruptionFilter();
+			RankingMap next = filter.ranking(snapshot, interruptionFilter, combinedHints());
+			ranking = next;
+			if (lastFilter != interruptionFilter) {
+				lastFilter = interruptionFilter;
+				onInterruptionFilterChanged(interruptionFilter);
+				if (binding != current || !connected) return;
+			}
+			deliver(item, reason, trim, next);
+		});
+	}
+
+	final void deliver(StatusBarNotification item, int reason, int trim, RankingMap next) {
+		if (item == null) onNotificationRankingUpdate(next);
+		else if (reason == 0) onNotificationPosted(copy(item, trim), next);
+		else onNotificationRemoved(item.cloneLight(), next, reason);
+	}
+
+	void connected(NotificationBinding connection) {
+		Bundle metadata;
+		try {
+			metadata = getPackageManager().getServiceInfo(connection.component, PackageManager.GET_META_DATA).metaData;
+		} catch (PackageManager.NameNotFoundException removed) {
+			connection.close();
+			return;
+		}
+		handler = new Handler(Looper.getMainLooper());
+		filter = new Filter(connection.component.getPackageName(), android.os.Process.myUserHandle(), metadata);
+		binding = connection;
+		lastFilter = manager.getCurrentInterruptionFilter();
+		trim = TRIM_FULL;
+		ranking = filter.ranking(manager.getActiveNotifications(), lastFilter, combinedHints());
+		connected = true;
+		listeners.add(this);
+		onListenerConnected();
+	}
+
+	void disconnected(NotificationBinding connection) {
+		if (binding != connection) return;
+		int old = combinedHints();
+		listeners.remove(this);
+		connected = false;
+		binding = null;
+		handler.removeCallbacksAndMessages(null);
+		filter = null;
+		ranking = null;
+		hints = 0;
+		publishHints(old);
+		onListenerDisconnected();
+	}
+
+	@Deprecated
+	public final void cancelNotification(String pkg, String tag, int id) {
+		if (!atlApproved() || getApplicationInfo().targetSdkVersion >= android.os.Build.VERSION_CODES.LOLLIPOP) return;
+		for (StatusBarNotification item : manager.getActiveNotifications())
+			if (item.getId() == id && item.getPackageName().equals(pkg) && Objects.equals(item.getTag(), tag))
+				cancelNotification(item.getKey());
+	}
+
+	public final void cancelNotification(String key) {
+		cancelNotifications(new String[] { key });
+	}
 
 	public final void cancelAllNotifications() {
 		cancelNotifications(null);
 	}
 
-	public final void cancelNotifications(String[] keys) {}
+	public final void cancelNotifications(String[] keys) {
+		manager.atlListenerAction(this, keys, keys == null ? REASON_LISTENER_CANCEL_ALL : REASON_LISTENER_CANCEL, 0);
+	}
 
-	public final void snoozeNotification(String key, long durationMs) {}
+	public final void snoozeNotification(String key, long durationMs) {
+		if (durationMs > 0) manager.atlListenerAction(this, new String[] { key }, REASON_SNOOZED, durationMs);
+	}
 
-	public final void setNotificationsShown(String[] keys) {}
+	public final void setNotificationsShown(String[] keys) {
+		if (keys != null) manager.atlListenerAction(this, keys, 0, 0);
+	}
 
-	public final void setOnNotificationPostedTrim(int trim) {}
+	public final void setOnNotificationPostedTrim(int trim) {
+		if (atlApproved()) this.trim = trim;
+	}
 
 	public StatusBarNotification[] getActiveNotifications() {
-		return getActiveNotifications(null, 0);
+		return getActiveNotifications(null, TRIM_FULL);
 	}
 
 	public StatusBarNotification[] getActiveNotifications(String[] keys) {
-		return getActiveNotifications(keys, 0);
+		return getActiveNotifications(keys, TRIM_FULL);
 	}
 
 	public StatusBarNotification[] getActiveNotifications(int trim) {
@@ -630,46 +868,93 @@ public abstract class NotificationListenerService extends Service {
 	}
 
 	public StatusBarNotification[] getActiveNotifications(String[] keys, int trim) {
-		return null; /* AOSP: asks the service only if isBound() */
+		Filter current = filter;
+		if (current == null || !atlApproved()) return null;
+		return current.select(manager.getActiveNotifications(), keys, trim);
 	}
 
 	public final StatusBarNotification[] getSnoozedNotifications() {
-		return null;
+		return manager.atlSnoozed(this);
+	}
+
+	private static int combinedHints() {
+		int result = 0;
+		for (NotificationListenerService service : listeners) result |= service.hints;
+		return result;
+	}
+
+	private static void publishHints(int previous) {
+		int current = combinedHints();
+		if (current == previous) return;
+		StatusBarNotification[] snapshot = manager.getActiveNotifications();
+		for (NotificationListenerService service : listeners) {
+			NotificationBinding binding = service.binding;
+			service.handler.post(() -> {
+				if (binding == service.binding && service.atlApproved()) service.onListenerHintsChanged(current);
+			});
+			service.dispatch(null, 0, snapshot);
+		}
 	}
 
 	public final int getCurrentListenerHints() {
-		return 0;
+		return atlApproved() ? combinedHints() : 0;
 	}
 
 	public final int getCurrentInterruptionFilter() {
-		return INTERRUPTION_FILTER_UNKNOWN;
+		return atlApproved() ? manager.getCurrentInterruptionFilter() : INTERRUPTION_FILTER_UNKNOWN;
 	}
 
-	public final void clearRequestedListenerHints() {}
+	public final void clearRequestedListenerHints() {
+		requestListenerHints(0);
+	}
 
-	public final void requestListenerHints(int hints) {}
+	public final void requestListenerHints(int requested) {
+		if (!atlApproved()) return;
+		int previous = combinedHints();
+		hints = requested & (HINT_HOST_DISABLE_EFFECTS | HINT_HOST_DISABLE_NOTIFICATION_EFFECTS |
+		                     HINT_HOST_DISABLE_CALL_EFFECTS);
+		publishHints(previous);
+	}
 
-	public final void requestInterruptionFilter(int interruptionFilter) {}
+	public final void requestInterruptionFilter(int interruptionFilter) {
+		if (!atlApproved()) return;
+		manager.setInterruptionFilter(interruptionFilter);
+	}
 
 	public RankingMap getCurrentRanking() {
-		return null;
+		return atlApproved() ? ranking : null;
 	}
 
-	/* AOSP returns its binder wrapper; ATL has no INotificationListener to implement */
 	@Override
-	public IBinder onBind(Intent intent) {
-		return null;
+	public synchronized IBinder onBind(Intent intent) {
+		if (endpoint == null)
+			endpoint = new NotificationBinding.Endpoint(this, "android.service.notification.INotificationListener");
+		return endpoint;
 	}
 
-	protected boolean isBound() {
-		return false;
+	protected synchronized boolean isBound() {
+		return endpoint != null;
 	}
 
-	/* AOSP asks the service to bind the listener again; a component that is not enabled in the settings is
-	 * not bound */
-	public static void requestRebind(ComponentName componentName) {}
+	public static void requestRebind(ComponentName componentName) {
+		NotificationBinding.rebind(componentName, true);
+	}
 
-	public static void requestUnbind(ComponentName componentName) {}
+	public static void requestUnbind(ComponentName componentName) {
+		NotificationBinding.unbindListener(componentName);
+	}
 
-	public final void requestUnbind() {}
+	public final void requestUnbind() {
+		NotificationBinding current = binding;
+		if (current == null) return;
+		connected = false;
+		current.close();
+	}
+
+	@Override
+	public void onDestroy() {
+		requestUnbind();
+		synchronized (this) { endpoint = null; }
+		super.onDestroy();
+	}
 }

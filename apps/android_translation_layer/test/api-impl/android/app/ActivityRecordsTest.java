@@ -75,6 +75,27 @@ public class ActivityRecordsTest extends TestCase {
 		assertEquals(Long.valueOf(time), completions.get(1).getStartupTimestamps().get(ApplicationStartInfo.START_TIMESTAMP_FIRST_FRAME));
 	}
 
+	public void testTaskDescriptionRetainsResourceAndColors() {
+		ActivityManager.RunningTaskInfo info = new ActivityManager.RunningTaskInfo();
+		info.taskDescription = new ActivityManager.TaskDescription("tab",
+		    android.graphics.drawable.Icon.createWithResource("test.app", 42), 1, 2, 3, 4);
+		info.isVisible = true;
+		Parcel p = Parcel.obtain();
+		try {
+			info.writeToParcel(p, 0);
+			p.writeInt(131);
+			p.setDataPosition(0);
+			ActivityManager.RunningTaskInfo read = ActivityManager.RunningTaskInfo.CREATOR.createFromParcel(p);
+			assertTrue(read.isVisible);
+			assertEquals("tab", read.taskDescription.getLabel());
+			assertEquals(42, read.taskDescription.getIconResource());
+			assertEquals("test.app", read.taskDescription.getIconResourcePackage());
+			assertEquals(1, read.taskDescription.getPrimaryColor());
+			assertEquals(4, read.taskDescription.getNavigationBarColor());
+			assertEquals(131, p.readInt());
+		} finally { p.recycle(); }
+	}
+
 	public void testServiceRecordWireOrder() {
 		ActivityManager.RunningServiceInfo input = new ActivityManager.RunningServiceInfo();
 		input.service = new ComponentName("app", "app.Sync");

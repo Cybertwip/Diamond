@@ -1,9 +1,20 @@
 package android.media.tv;
 
-/* AOSP media/java/android/android/media/tv/TvInputService.java (public API surface; no TV service in ATL, bodies follow the AOSP no-service path) */
+import android.graphics.Rect;
+import android.media.AudioPresentation;
+import android.net.Uri;
+import android.os.Bundle;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Objects;
+
 public abstract class TvInputService extends android.app.Service {
     public TvInputService()  {}
-    public final android.os.IBinder onBind(android.content.Intent arg0) { return null; }
+    public final android.os.IBinder onBind(android.content.Intent intent) {
+        return TvServiceConnection.endpoint(this);
+    }
     public android.media.tv.TvInputService.RecordingSession onCreateRecordingSession(String arg0) { return null; }
     public android.media.tv.TvInputService.RecordingSession onCreateRecordingSession(String arg0, String arg1) { return onCreateRecordingSession(arg0); }
     public abstract android.media.tv.TvInputService.Session onCreateSession(String arg0);
@@ -29,10 +40,21 @@ public abstract class TvInputService extends android.app.Service {
     }
 
     public abstract static class RecordingSession {
-        public RecordingSession(android.content.Context arg0)  {}
-        public void notifyError(int arg0) {  }
-        public void notifyRecordingStopped(android.net.Uri arg0) {  }
-        public void notifyTuned(android.net.Uri arg0) {  }
+        final TvServiceConnection.Events<TvRecordingClient> events = new TvServiceConnection.Events<>();
+
+        public RecordingSession(android.content.Context context) {}
+        public void notifyError(int error) {
+            int valid = error >= TvInputManager.RECORDING_ERROR_UNKNOWN
+                    && error <= TvInputManager.RECORDING_ERROR_RESOURCE_BUSY
+                    ? error : TvInputManager.RECORDING_ERROR_UNKNOWN;
+            events.post(client -> client.error(valid));
+        }
+        public void notifyRecordingStopped(Uri recordedProgramUri) {
+            events.post(client -> client.stopped(recordedProgramUri));
+        }
+        public void notifyTuned(Uri channelUri) {
+            events.post(client -> client.tuned(channelUri));
+        }
         public void onAppPrivateCommand(String arg0, android.os.Bundle arg1) {  }
         public void onPauseRecording(android.os.Bundle arg0) {  }
         public abstract void onRelease();
@@ -45,35 +67,141 @@ public abstract class TvInputService extends android.app.Service {
     }
 
     public abstract static class Session implements android.view.KeyEvent.Callback {
-        public Session(android.content.Context arg0)  {}
+        final TvServiceConnection.Events<TvView> events = new TvServiceConnection.Events<>();
+
+        public Session(android.content.Context context) {}
+
         public void layoutSurface(int left, int top, int right, int bottom) {
-            if (left > right || top > bottom) {
-                throw new IllegalArgumentException("Invalid parameter");
-            }
+            Rect frame = TvSurface.frame(left, top, right, bottom);
+            events.post(view -> view.surface.setFrame(frame));
         }
-        public void notifyAdBufferConsumed(android.media.tv.AdBuffer arg0) {  }
-        public void notifyAdResponse(android.media.tv.AdResponse arg0) {  }
-        public void notifyAitInfoUpdated(android.media.tv.AitInfo arg0) {  }
-        public void notifyAudioPresentationChanged(java.util.List<android.media.AudioPresentation> arg0) {  }
-        public void notifyAudioPresentationSelected(int arg0, int arg1) {  }
-        public void notifyAvailableSpeeds(float[] arg0) {  }
-        public void notifyBroadcastInfoResponse(android.media.tv.BroadcastInfoResponse arg0) {  }
-        public void notifyChannelRetuned(android.net.Uri arg0) {  }
-        public void notifyContentAllowed() {  }
-        public void notifyContentBlocked(android.media.tv.TvContentRating rating) {
-            java.util.Objects.requireNonNull(rating);
+
+        public void setOverlayViewEnabled(boolean enabled) {
+            events.post(view -> view.surface.setEnabled(enabled));
         }
-        public void notifyCueingMessageAvailability(boolean arg0) {  }
-        public void notifySignalStrength(int arg0) {  }
-        public void notifyTimeShiftMode(int arg0) {  }
-        public void notifyTimeShiftStatusChanged(int arg0) {  }
-        public void notifyTrackSelected(int arg0, String arg1) {  }
-        public void notifyTracksChanged(java.util.List<android.media.tv.TvTrackInfo> arg0) {  }
-        public void notifyTuned(android.net.Uri arg0) {  }
-        public void notifyTvMessage(int arg0, android.os.Bundle arg1) {  }
-        public void notifyVideoAvailable() {  }
-        public void notifyVideoFreezeUpdated(boolean arg0) {  }
-        public void notifyVideoUnavailable(int arg0) {  }
+
+        public void notifyAdBufferConsumed(AdBuffer buffer) {
+            events.postBuffer(buffer, (view, copy) ->
+                    view.interactive(app -> app.onAdBufferConsumed(copy)));
+        }
+
+        public void notifyAdResponse(AdResponse response) {
+            events.post(view -> view.interactive(app -> app.onAdResponse(response)));
+        }
+
+        public void notifyBroadcastInfoResponse(BroadcastInfoResponse response) {
+            events.post(view -> view.interactive(app -> app.onBroadcastInfoResponse(response)));
+        }
+
+        public void sendTvInputSessionData(String type, Bundle data) {
+            Bundle copy = new Bundle(data);
+            events.post(view -> {
+                if (view.links.ad != null) view.links.ad.onTvInputSessionData(type, copy);
+            });
+        }
+
+        public void notifyAitInfoUpdated(AitInfo aitInfo) {
+            events.post(view -> view.callback((cb, id) -> cb.onAitInfoUpdated(id, aitInfo)));
+        }
+
+        public void notifyAudioPresentationChanged(List<AudioPresentation> audioPresentations) {
+            List<AudioPresentation> copy = new ArrayList<>(audioPresentations);
+            events.post(view -> view.audioChanged(copy));
+        }
+
+        public void notifyAudioPresentationSelected(int presentationId, int programId) {
+            events.post(view -> view.audioSelected(presentationId, programId));
+        }
+
+        public void notifyAvailableSpeeds(float[] speeds) {
+            float[] copy = speeds.clone();
+            Arrays.sort(copy);
+            events.post(view -> view.callback((cb, id) -> cb.onAvailableSpeeds(id, copy)));
+        }
+
+        public void notifyChannelRetuned(Uri channelUri) {
+            events.post(view -> view.callback((cb, id) -> cb.onChannelRetuned(id, channelUri)));
+        }
+
+        public void notifyContentAllowed() {
+            events.post(view -> {
+                view.callback(TvView.TvInputCallback::onContentAllowed);
+                view.interactive(app -> app.onContentAllowed());
+            });
+        }
+
+        public void notifyContentBlocked(TvContentRating rating) {
+            Objects.requireNonNull(rating);
+            events.post(view -> {
+                view.callback((cb, id) -> cb.onContentBlocked(id, rating));
+                view.interactive(app -> app.onContentBlocked(rating));
+            });
+        }
+
+        public void notifyCueingMessageAvailability(boolean available) {
+            events.post(view -> view.callback((cb, id) -> cb.onCueingMessageAvailability(id, available)));
+        }
+
+        public void notifySignalStrength(int strength) {
+            events.post(view -> {
+                view.callback((cb, id) -> cb.onSignalStrengthUpdated(id, strength));
+                view.interactive(app -> app.onSignalStrength(strength));
+            });
+        }
+
+        public void notifyTimeShiftMode(int mode) {
+            events.post(view -> view.callback((cb, id) -> cb.onTimeShiftMode(id, mode)));
+        }
+
+        public void notifyTimeShiftStatusChanged(int status) {
+            events.post(view -> view.timeShiftStatus(status));
+        }
+
+        public void notifyTrackSelected(int type, String trackId) {
+            events.post(view -> view.trackSelected(type, trackId));
+        }
+
+        public void notifyTracksChanged(List<TvTrackInfo> tracks) {
+            List<TvTrackInfo> copy = new ArrayList<>(tracks);
+            events.post(view -> view.tracksChanged(copy));
+        }
+
+        public void notifyTuned(Uri channelUri) {
+            events.post(view -> {
+                view.callback((cb, id) -> cb.onTuned(id, channelUri));
+                view.interactive(app -> app.onTuned(channelUri));
+            });
+        }
+
+        public void notifyTvMessage(int type, Bundle data) {
+            Bundle copy = new Bundle(data);
+            events.post(view -> {
+                view.callback((cb, id) -> cb.onTvMessage(id, type, copy));
+                view.interactive(app -> app.onTvMessage(type, copy));
+            });
+        }
+
+        public void notifyVideoAvailable() {
+            events.post(view -> {
+                view.callback(TvView.TvInputCallback::onVideoAvailable);
+                view.interactive(app -> app.onVideoAvailable());
+            });
+        }
+
+        public void notifyVideoFreezeUpdated(boolean frozen) {
+            events.post(view -> {
+                view.callback((cb, id) -> cb.onVideoFreezeUpdated(id, frozen));
+                view.interactive(app -> app.onVideoFreezeUpdated(frozen));
+            });
+        }
+
+        public void notifyVideoUnavailable(int reason) {
+            events.post(view -> {
+                view.callback((cb, id) -> cb.onVideoUnavailable(id, reason));
+                view.interactive(app -> app.onVideoUnavailable(reason));
+            });
+        }
+
         public void onAdBufferReady(android.media.tv.AdBuffer arg0) {  }
         public void onAppPrivateCommand(String arg0, android.os.Bundle arg1) {  }
         public android.view.View onCreateOverlayView() { return null; }
@@ -112,7 +240,7 @@ public abstract class TvInputService extends android.app.Service {
         public void onTvAdSessionData(String arg0, android.os.Bundle arg1) {  }
         public void onTvMessage(int arg0, android.os.Bundle arg1) {  }
         public void onUnblockContent(android.media.tv.TvContentRating arg0) {  }
-        public void sendTvInputSessionData(String arg0, android.os.Bundle arg1) {  }
-        public void setOverlayViewEnabled(boolean arg0) {  }
+        /** @hide */
+        public void onSetVideoFrozen(boolean frozen) {}
     }
 }

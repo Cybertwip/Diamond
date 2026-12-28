@@ -2,13 +2,23 @@ package android.app;
 
 import android.app.Notification.MediaStyle;
 import android.atl.ATLLoadedApp;
-import android.content.Context;
+import android.content.ComponentName;
+import android.content.Intent;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
+import android.content.pm.ServiceInfo;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
+import android.service.notification.NotificationListenerService;
 import android.service.notification.StatusBarNotification;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Objects;
 
 public class NotificationManager {
 
@@ -49,20 +59,22 @@ public class NotificationManager {
 	/* GNotificationPriority */
 	private static final int G_NORMAL = 0, G_LOW = 1, G_HIGH = 2, G_URGENT = 3;
 
-	/**
-	 * The GNotificationPriority for the importance of the notification's channel or, without one, for its
-	 * priority mapped to an importance as AOSP does for apps before channels; -1 when the channel is switched off.
-	 */
-	static int desktopPriority(Notification notification) {
+	/** @hide Shared by desktop presentation and listener ranking. */
+	public static int atlImportance(Notification notification) {
 		NotificationChannel channel;
 		synchronized (channels) {
 			channel = notification.channelId == null ? null : channels.get(notification.channelId);
+			NotificationChannelGroup group = channel == null ? null : groups.get(channel.getGroup());
+			if (group != null && group.isBlocked()) return IMPORTANCE_NONE;
+			if (channel != null && channel.getImportance() != IMPORTANCE_UNSPECIFIED)
+				return channel.getImportance();
 		}
-		int importance = channel == null ? IMPORTANCE_UNSPECIFIED : channel.getImportance();
-		if (importance == IMPORTANCE_UNSPECIFIED) {
-			int p = notification.priority;
-			importance = p <= Notification.PRIORITY_MIN ? IMPORTANCE_MIN : p == Notification.PRIORITY_LOW ? IMPORTANCE_LOW : p == Notification.PRIORITY_DEFAULT ? IMPORTANCE_DEFAULT : p == Notification.PRIORITY_HIGH ? IMPORTANCE_HIGH : IMPORTANCE_MAX;
-		}
+		int p = notification.priority;
+		return p <= Notification.PRIORITY_MIN ? IMPORTANCE_MIN : p == Notification.PRIORITY_LOW ? IMPORTANCE_LOW : p == Notification.PRIORITY_DEFAULT ? IMPORTANCE_DEFAULT : p == Notification.PRIORITY_HIGH ? IMPORTANCE_HIGH : IMPORTANCE_MAX;
+	}
+
+	static int desktopPriority(Notification notification) {
+		int importance = atlImportance(notification);
 		if (importance == IMPORTANCE_NONE)
 			return -1;
 		if (importance <= IMPORTANCE_LOW)
@@ -80,12 +92,7 @@ public class NotificationManager {
 	private static int mpris_notification_id = -1;
 
 	public void cancelAll() {
-		StatusBarNotification[] all;
-		synchronized (posted) {
-			all = posted.values().toArray(new StatusBarNotification[0]);
-		}
-		for (StatusBarNotification sbn : all)
-			cancel(sbn.getTag(), sbn.getId());
+		cancelMatching(null, NotificationListenerService.REASON_APP_CANCEL_ALL);
 	}
 
 	/* AOSP keeps the delegate per package in the NotificationManagerService; ATL runs one app */
@@ -100,6 +107,7 @@ public class NotificationManager {
 	}
 
 	public void notify(String tag, int id, Notification notification) {
+		if (areNotificationsPaused()) return;
 		/* Android 13: without POST_NOTIFICATIONS the system drops the app's notifications */
 		if (android.content.pm.PackageManager.deniedByUser("android.permission.POST_NOTIFICATIONS")
 		    && !(notification.style instanceof MediaStyle))
@@ -114,9 +122,8 @@ public class NotificationManager {
 		int priority = desktopPriority(notification);
 		if (priority < 0 && DiamondNotifications.ENABLED)
 			return;
-		if (priority >= 0 || notification.style instanceof MediaStyle)
-			post(tag, id, notification);
-		scheduleTimeout(tag, id, notification);
+		if (priority < 0 && !(notification.style instanceof MediaStyle)) return;
+		if (!post(tag, id, notification)) return;
 		if (DiamondNotifications.ENABLED) {
 			DiamondNotifications.post(postedKey(tag, id), notification, priority);
 			return;
@@ -131,8 +138,6 @@ public class NotificationManager {
 		}
 
 		android.util.Log.d("NotificationManager", "notify(" + tag + ", " + id + ", " + notification + ") called");
-		if (priority < 0)
-			return;
 		String key = postedKey(tag, id);
 		long builder = nativeInitBuilder();
 		Notification.Action[] actions = notification.actions != null ? notification.actions : new Notification.Action[0];
@@ -148,39 +153,47 @@ public class NotificationManager {
 
 	/* AOSP: an app that targets O or later posts only to a channel it created; older apps post to the default channel */
 	private static boolean hasChannel(Notification notification) {
-		if (ATLLoadedApp.getPrimaryApplication().getApplication().getApplicationInfo().targetSdkVersion < android.os.Build.VERSION_CODES.O)
+		if (ATLLoadedApp.getPrimaryApplication().pkg.applicationInfo.targetSdkVersion < android.os.Build.VERSION_CODES.O)
 			return true;
 		synchronized (channels) {
 			return notification.channelId != null && channels.containsKey(notification.channelId);
 		}
 	}
 
-	/* AOSP NotificationManagerService: setTimeoutAfter() cancels the notification after the duration (REASON_TIMEOUT);
-	 * an update or cancel of the notification ends the old timeout */
-	private static final java.util.HashMap<String, Runnable> timeouts = new java.util.HashMap<>();
+	/* Handler.removeCallbacks only affects callbacks registered on that same
+	 * handler. Share it and allocate it only when there is work to schedule. */
+	private static final class Timers {
+		static final Handler main = new Handler(Looper.getMainLooper());
+	}
 
-	private void scheduleTimeout(final String tag, final int id, Notification notification) {
-		final String key = postedKey(tag, id);
-		Handler handler = new Handler(Looper.getMainLooper());
-		synchronized (timeouts) {
-			Runnable old = timeouts.remove(key);
-			if (old != null)
-				handler.removeCallbacks(old);
-			if (notification.getTimeoutAfter() <= 0)
-				return;
-			Runnable timeout = new Runnable() {
-				@Override
-				public void run() {
-					synchronized (timeouts) {
-						if (timeouts.get(key) != this)
-							return;
-					}
-					cancel(tag, id);
+	// Guarded by posted. A key has at most one timeout or snooze alarm.
+	private static final HashMap<String, Runnable> alarms = new HashMap<>();
+	private static final LinkedHashMap<String, StatusBarNotification> snoozed = new LinkedHashMap<>();
+	private static final HashSet<String> shown = new HashSet<>();
+
+	private static void clearAlarm(String key) {
+		Runnable old = alarms.remove(key);
+		if (old != null) Timers.main.removeCallbacks(old);
+	}
+
+	private void schedule(String key, long delay, boolean wake) {
+		clearAlarm(key);
+		if (delay <= 0) return;
+		Runnable alarm = new Runnable() {
+			@Override public void run() {
+				StatusBarNotification item;
+				synchronized (posted) {
+					if (alarms.get(key) != this) return;
+					alarms.remove(key);
+					item = wake ? snoozed.remove(key) : posted.get(key);
 				}
-			};
-			timeouts.put(key, timeout);
-			handler.postDelayed(timeout, notification.getTimeoutAfter());
-		}
+				if (item == null) return;
+				if (wake) NotificationManager.this.notify(item.getTag(), item.getId(), item.getNotification());
+				else remove(key, item, NotificationListenerService.REASON_TIMEOUT);
+			}
+		};
+		long now = android.os.SystemClock.uptimeMillis();
+		if (Timers.main.postAtTime(alarm, now + Math.min(delay, Long.MAX_VALUE - now))) alarms.put(key, alarm);
 	}
 
 	/**
@@ -208,7 +221,7 @@ public class NotificationManager {
 			intent = null;
 		if (actionIndex < 0 && (notification.flags & Notification.FLAG_AUTO_CANCEL) != 0
 		    && (notification.flags & (Notification.FLAG_FOREGROUND_SERVICE | Notification.FLAG_BUBBLE)) == 0)
-			new NotificationManager().cancel(sbn.getTag(), sbn.getId());
+			new NotificationManager().remove(key, sbn, NotificationListenerService.REASON_CLICK);
 		if (intent == null)
 			return false;
 		try {
@@ -236,10 +249,7 @@ public class NotificationManager {
 			    (expected.flags & (Notification.FLAG_ONGOING_EVENT | Notification.FLAG_FOREGROUND_SERVICE | Notification.FLAG_NO_CLEAR)) != 0)
 				return;
 		}
-		new NotificationManager().cancel(item.getTag(), item.getId());
-		if (expected.deleteIntent != null) {
-			try { expected.deleteIntent.send(); } catch (PendingIntent.CanceledException ignored) {}
-		}
+		new NotificationManager().remove(key, item, NotificationListenerService.REASON_CANCEL);
 	}
 
 	/** Toasts are transient and have no notification channel. @hide */
@@ -251,14 +261,22 @@ public class NotificationManager {
 		return true;
 	}
 
-	private static void post(String tag, int id, Notification notification) {
-		Application application = ATLLoadedApp.getPrimaryApplication().getApplication();
-		String pkg = application.getPackageName();
+	private boolean post(String tag, int id, Notification notification) {
+		String pkg = ATLLoadedApp.getPrimaryApplication().pkg.packageName;
+		String key = postedKey(tag, id);
 		StatusBarNotification sbn = new StatusBarNotification(pkg, pkg, id, tag, android.os.Process.myUid(), android.os.Process.myPid(), notification, android.os.Process.myUserHandle(), null, System.currentTimeMillis());
 		synchronized (posted) {
-			posted.remove(postedKey(tag, id)); // an update goes to the end, as the newest
-			posted.put(postedKey(tag, id), sbn);
+			if (snoozed.containsKey(key)) {
+				snoozed.put(key, sbn);
+				return false;
+			}
+			posted.remove(key); // an update goes to the end, as the newest
+			posted.put(key, sbn);
+			shown.remove(key);
+			schedule(key, notification.getTimeoutAfter(), false);
+			NotificationListenerService.atlChanged(sbn, 0);
 		}
+		return true;
 	}
 
 	public void notify(int id, Notification notification) {
@@ -266,24 +284,60 @@ public class NotificationManager {
 	}
 
 	public void cancel(final String tag, final int id) {
-		final String key = postedKey(tag, id);
+		remove(postedKey(tag, id), null, NotificationListenerService.REASON_APP_CANCEL);
+	}
+
+	private void cancelMatching(String channel, int reason) {
+		List<StatusBarNotification> items;
 		synchronized (posted) {
+			items = new ArrayList<>(posted.values());
+			items.addAll(snoozed.values());
+		}
+		for (StatusBarNotification item : items)
+			if (channel == null || channel.equals(item.getNotification().getChannelId()))
+				remove(postedKey(item.getTag(), item.getId()), item, reason);
+	}
+
+	private void remove(String key, StatusBarNotification expected, int reason) {
+		StatusBarNotification item;
+		synchronized (posted) {
+			item = posted.get(key);
+			if (item == null) {
+				if (expected == null || ((reason == NotificationListenerService.REASON_APP_CANCEL_ALL ||
+				    reason == NotificationListenerService.REASON_CHANNEL_REMOVED) && snoozed.get(key) == expected)) {
+					snoozed.remove(key);
+					clearAlarm(key);
+				}
+				return;
+			}
+			if (expected != null && item != expected) return;
 			posted.remove(key);
+			clearAlarm(key);
+			shown.remove(key);
+			NotificationListenerService.atlChanged(item, reason);
+			cancelPresentation(key, item.getId());
 		}
-		synchronized (timeouts) {
-			Runnable old = timeouts.remove(key);
-			if (old != null)
-				new Handler(Looper.getMainLooper()).removeCallbacks(old);
+		PendingIntent delete = item.getNotification().deleteIntent;
+		if (delete != null && (reason == NotificationListenerService.REASON_CANCEL ||
+		    reason == NotificationListenerService.REASON_LISTENER_CANCEL ||
+		    reason == NotificationListenerService.REASON_LISTENER_CANCEL_ALL)) {
+			try { delete.send(); } catch (PendingIntent.CanceledException ignored) {}
 		}
+	}
+
+	private void cancelPresentation(String key, int id) {
 		if (DiamondNotifications.ENABLED) {
 			DiamondNotifications.cancel(key);
 			return;
 		}
 		// remove_notification doesn't work reliably when sent directly after add_notification in GNOME session.
 		// So we give some extra delay here.
-		new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+		Timers.main.postDelayed(new Runnable() {
 			@Override
 			public void run() {
+				synchronized (posted) {
+					if (posted.containsKey(key)) return;
+				}
 				if (mpris_notification_id == id) {
 					mpris_notification_id = -1;
 					nativeCancelMPRIS();
@@ -298,6 +352,53 @@ public class NotificationManager {
 		cancel(null, id);
 	}
 
+	/** @hide Listener commands use StatusBarNotification keys, never desktop IDs. */
+	public final void atlListenerAction(NotificationListenerService listener, String[] keys, int reason, long delay) {
+		if (!listener.atlApproved()) return;
+		if (keys == null && reason != NotificationListenerService.REASON_LISTENER_CANCEL_ALL) return;
+		HashSet<String> selected = keys == null ? null : new HashSet<>(java.util.Arrays.asList(keys));
+		List<StatusBarNotification> toCancel = new ArrayList<>();
+		synchronized (posted) {
+			java.util.Iterator<StatusBarNotification> it = posted.values().iterator();
+			while (it.hasNext()) {
+				StatusBarNotification item = it.next();
+				if ((selected != null && !selected.contains(item.getKey())) || !listener.atlVisible(item)) continue;
+				String key = postedKey(item.getTag(), item.getId());
+				if (reason == 0) {
+					shown.add(key);
+				} else if (item.isClearable() &&
+				           (item.getNotification().flags & Notification.FLAG_FOREGROUND_SERVICE) == 0) {
+					if (reason == NotificationListenerService.REASON_SNOOZED && delay > 0) {
+						it.remove();
+						shown.remove(key);
+						snoozed.put(key, item);
+						schedule(key, delay, true);
+						NotificationListenerService.atlChanged(item, reason);
+						cancelPresentation(key, item.getId());
+					} else if (reason == NotificationListenerService.REASON_LISTENER_CANCEL ||
+					           reason == NotificationListenerService.REASON_LISTENER_CANCEL_ALL) {
+						toCancel.add(item);
+					}
+				}
+			}
+		}
+		for (StatusBarNotification item : toCancel)
+			remove(postedKey(item.getTag(), item.getId()), item, reason);
+	}
+
+	/** @hide */
+	public final StatusBarNotification[] atlSnoozed(NotificationListenerService listener) {
+		if (!listener.atlApproved()) return null;
+		ArrayList<StatusBarNotification> visible = new ArrayList<>();
+		synchronized (posted) {
+			for (StatusBarNotification item : snoozed.values())
+				if (listener.atlVisible(item)) visible.add(item);
+		}
+		StatusBarNotification[] result = new StatusBarNotification[visible.size()];
+		for (int i = 0; i < result.length; i++) result[i] = visible.get(i).clone();
+		return result;
+	}
+
 	/* AOSP keeps the channels per package in the NotificationManagerService; ATL runs one app */
 	private static final LinkedHashMap<String, NotificationChannel> channels = new LinkedHashMap<>();
 
@@ -305,12 +406,15 @@ public class NotificationManager {
 	 * Creates a notification channel that notifications can be posted to. Creating an existing
 	 * channel with its original values performs no operation; only its name, description and
 	 * group are updated and its importance lowered, as in AOSP (PreferencesHelper.createNotificationChannel(): the
-	 * app may lower it while the user has changed nothing of the channel, which ATL's user cannot).
+	 * app may lower it while the user has changed nothing of the channel).
 	 */
 	public void createNotificationChannel(NotificationChannel channel) {
 		synchronized (channels) {
 			NotificationChannel existing = channels.get(channel.getId());
 			if (existing == null) {
+				channel = channel.copy();
+				// App-provided channels cannot manufacture user settings.
+				channel.unlockFields(channel.getUserLockedFields());
 				channel.setOriginalImportance(channel.getImportance());
 				channels.put(channel.getId(), channel);
 				return;
@@ -319,7 +423,7 @@ public class NotificationManager {
 			existing.setDescription(channel.getDescription());
 			if (channel.getGroup() != null && existing.getGroup() == null)
 				existing.setGroup(channel.getGroup());
-			if (channel.getImportance() < existing.getImportance())
+			if (existing.getUserLockedFields() == 0 && channel.getImportance() < existing.getImportance())
 				existing.setImportance(channel.getImportance());
 			if (existing.getOriginalImportance() == IMPORTANCE_UNSPECIFIED)
 				existing.setOriginalImportance(channel.getImportance());
@@ -351,28 +455,40 @@ public class NotificationManager {
 			List<NotificationChannel> in = new ArrayList<>();
 			for (NotificationChannel channel : channels.values())
 				if (channelGroupId.equals(channel.getGroup()))
-					in.add(channel);
+					in.add(channel.copy());
 			return group.copyWith(in);
 		}
 	}
 
 	/* AOSP: deleting a group deletes its channels */
 	public void deleteNotificationChannelGroup(String groupId) {
+		List<String> ids = new ArrayList<>();
 		synchronized (channels) {
 			if (groups.remove(groupId) == null)
 				return;
-			channels.values().removeIf(channel -> groupId.equals(channel.getGroup()));
+			for (NotificationChannel channel : channels.values())
+				if (groupId.equals(channel.getGroup())) ids.add(channel.getId());
 		}
+		for (String id : ids) deleteNotificationChannel(id);
 	}
 
-	/* AOSP: the conversation's own channel, or its parent channel when it has none; ATL keeps no conversation channels */
+	/* The conversation's own channel takes precedence over its parent. */
 	public NotificationChannel getNotificationChannel(String channelId, String conversationId) {
+		if (channelId != null && conversationId != null) {
+			synchronized (channels) {
+				for (NotificationChannel channel : channels.values())
+					if (channelId.equals(channel.getParentChannelId()) &&
+					    conversationId.equals(channel.getConversationId())) return channel.copy();
+			}
+		}
 		return getNotificationChannel(channelId);
 	}
 
 	public List<NotificationChannel> getNotificationChannels() {
 		synchronized (channels) {
-			return new ArrayList<>(channels.values());
+			List<NotificationChannel> result = new ArrayList<>(channels.size());
+			for (NotificationChannel channel : channels.values()) result.add(channel.copy());
+			return result;
 		}
 	}
 
@@ -402,8 +518,15 @@ public class NotificationManager {
 		return android.os.DiamondState.read().alerts() ? INTERRUPTION_FILTER_ALL : INTERRUPTION_FILTER_NONE;
 	}
 
-	/* AOSP: Do Not Disturb access is granted by the user in the settings, which ATL does not have */
+	/* Special access requires a user grant. A manifest request, or an app-writable
+	 * System property, cannot confer it. ATL's secure settings default to absent. */
 	public boolean isNotificationPolicyAccessGranted() {
+		String packages = Settings.Secure.getString(null, "enabled_notification_policy_access_packages");
+		if (packages == null || PackageManager.deniedByUser("android.permission.ACCESS_NOTIFICATION_POLICY"))
+			return false;
+		String pkg = ATLLoadedApp.getPrimaryApplication().pkg.packageName;
+		for (String allowed : packages.split(":"))
+			if (pkg.equals(allowed)) return true;
 		return false;
 	}
 
@@ -437,18 +560,14 @@ public class NotificationManager {
 		throw new SecurityException("Notification policy access denied");
 	}
 
-	/* AOSP deprecated areBubblesAllowed(): the service's per-app bubble preference of this package equals
-	 * BUBBLE_PREFERENCE_ALL; an app nobody has configured has BUBBLE_PREFERENCE_NONE. (The service source is not
-	 * in the AOSP tree used here: the default is not verified against it.) */
 	@Deprecated
 	public boolean areBubblesAllowed() {
-		return false;
+		return getBubblePreference() == BUBBLE_PREFERENCE_ALL;
 	}
 
-	/* AOSP canPostPromotedNotifications(): the service's per-app promotion permission of this package; the
-	 * default of an app nobody has changed is allowed. (Service source not in the tree, default not verified.) */
+	/* Ordinary progress cards do not support Android's promoted-ongoing presentation. */
 	public boolean canPostPromotedNotifications() {
-		return true;
+		return false;
 	}
 
 	/* AOSP NotificationManager.getNotificationPolicy(): the Do Not Disturb policy of the manual rule
@@ -739,22 +858,36 @@ public class NotificationManager {
 		}
 	}
 
-	/* AOSP NotificationManagerService.isPackagePaused(): true only while the package is suspended, which
-	 * ATL never does */
 	public boolean areNotificationsPaused() {
+		return ATLLoadedApp.getPrimaryApplication().getPackageManager().isPackageSuspended();
+	}
+
+	public boolean isNotificationListenerAccessGranted(ComponentName listener) {
+		return hasListenerAccess(Objects.requireNonNull(listener));
+	}
+
+	private static boolean hasListenerAccess(ComponentName listener) {
+		String enabled = Settings.Secure.getString(null, "enabled_notification_listeners");
+		String permission = android.Manifest.permission.BIND_NOTIFICATION_LISTENER_SERVICE;
+		if (enabled == null || enabled.isEmpty() || PackageManager.deniedByUser(permission)) return false;
+		ATLLoadedApp app = ATLLoadedApp.getPrimaryApplication();
+		for (String entry : enabled.split(":")) {
+			ComponentName component = ComponentName.unflattenFromString(entry);
+			if (component == null || !app.pkg.packageName.equals(component.getPackageName())
+			    || (listener != null && !listener.equals(component))) continue;
+			try {
+				ServiceInfo info = app.getPackageManager().getServiceInfo(component, 0);
+				if (info.isEnabled() && permission.equals(info.permission)) return true;
+			} catch (PackageManager.NameNotFoundException ignored) {
+				// A grant can outlive the service that held it.
+			}
+		}
 		return false;
 	}
 
-	/* AOSP: the listener is enabled by the user in the settings (enabled_notification_listeners), which ATL
-	 * does not have */
-	public boolean isNotificationListenerAccessGranted(android.content.ComponentName listener) {
-		return false;
-	}
-
-	/* AOSP: the service allows full screen intents below target SDK 34, above with USE_FULL_SCREEN_INTENT,
-	 * which ATL grants like every permission */
+	/* Neither notification backend can launch an activity without a user action. */
 	public boolean canUseFullScreenIntent() {
-		return true;
+		return false;
 	}
 
 	public boolean areNotificationsEnabled() {
@@ -763,16 +896,10 @@ public class NotificationManager {
 
 	/* AOSP NotificationManagerService.deleteNotificationChannel(): the notifications of the channel go with it */
 	public void deleteNotificationChannel(String channelId) {
-		StatusBarNotification[] all;
-		synchronized (posted) {
-			all = posted.values().toArray(new StatusBarNotification[0]);
-		}
-		for (StatusBarNotification sbn : all)
-			if (channelId.equals(sbn.getNotification().getChannelId()))
-				cancel(sbn.getTag(), sbn.getId());
 		synchronized (channels) {
-			channels.remove(channelId);
+			channels.remove(Objects.requireNonNull(channelId));
 		}
+		cancelMatching(channelId, NotificationListenerService.REASON_CHANNEL_REMOVED);
 	}
 
 	public void createNotificationChannelGroups(List<NotificationChannelGroup> groups) {
@@ -794,7 +921,8 @@ public class NotificationManager {
 
 	public NotificationChannel getNotificationChannel(String channelId) {
 		synchronized (channels) {
-			return channels.get(channelId);
+			NotificationChannel channel = channels.get(channelId);
+			return channel == null ? null : channel.copy();
 		}
 	}
 
@@ -804,15 +932,42 @@ public class NotificationManager {
 	public static final int BUBBLE_PREFERENCE_ALL = 1;
 	public static final int BUBBLE_PREFERENCE_SELECTED = 2;
 
-	public boolean areAutomaticZenRulesUserManaged() { return true; }
-	public boolean areBubblesEnabled() { return false; }
+	public boolean areAutomaticZenRulesUserManaged() {
+		PackageManager pm = ATLLoadedApp.getPrimaryApplication().getPackageManager();
+		ResolveInfo settings = pm.resolveActivity(
+		    new Intent("android.settings.AUTOMATIC_ZEN_RULE_SETTINGS").setPackage("com.android.settings"),
+		    PackageManager.MATCH_DEFAULT_ONLY);
+		return settings != null && settings.activityInfo != null && settings.activityInfo.exported
+		    && settings.activityInfo.applicationInfo != null
+		    && (settings.activityInfo.applicationInfo.flags & ApplicationInfo.FLAG_SYSTEM) != 0;
+	}
+
+	public boolean areBubblesEnabled() {
+		return Settings.Secure.getInt(null, "notification_bubbles", 0) == 1;
+	}
+
+	/* No user-facing bubble selector is installed. An app cannot opt itself in via a channel. */
 	public int getBubblePreference() { return BUBBLE_PREFERENCE_NONE; }
 	public AutomaticZenRule getAutomaticZenRule(String id) { throw new SecurityException("Notification policy access denied"); }
 	public int getAutomaticZenRuleState(String id) { throw new SecurityException("Notification policy access denied"); }
 	public void setNotificationPolicy(Policy policy) { throw new SecurityException("Notification policy access denied"); }
 	public Policy getConsolidatedNotificationPolicy() { return getNotificationPolicy(); }
-	public boolean matchesCallFilter(android.net.Uri uri) { return true; }
-	public boolean shouldHideSilentStatusBarIcons() { return false; }
+	public boolean matchesCallFilter(android.net.Uri uri) {
+		Objects.requireNonNull(uri);
+		ATLLoadedApp app = ATLLoadedApp.getPrimaryApplication();
+		if (!hasListenerAccess(null) &&
+		    app.getPackageManager().checkPermission("android.permission.READ_CONTACTS", app.pkg.packageName)
+		        != PackageManager.PERMISSION_GRANTED)
+			throw new SecurityException("android.permission.READ_CONTACTS");
+		// The dashboard exposes ALL and NONE, neither requires a contacts lookup.
+		return getCurrentInterruptionFilter() == INTERRUPTION_FILTER_ALL;
+	}
+
+	public boolean shouldHideSilentStatusBarIcons() {
+		if (!hasListenerAccess(null))
+			throw new SecurityException(android.Manifest.permission.BIND_NOTIFICATION_LISTENER_SERVICE);
+		return false; // The local host has no separate silent-icon preference.
+	}
 	public boolean canNotifyAsPackage(String pkg) { return pkg != null && pkg.equals(ATLLoadedApp.getPrimaryApplication().getApplication().getPackageName()); }
 	public void notifyAsPackage(String targetPackage, String tag, int id, Notification notification) {
 		if (!canNotifyAsPackage(targetPackage))

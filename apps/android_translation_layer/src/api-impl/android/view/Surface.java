@@ -25,6 +25,7 @@ public class Surface implements android.os.Parcelable {
 	public static final int ROTATION_270 = 3;
 
 	public long widget;
+	SurfaceView atlView;
 	/* the SurfaceTexture of Surface(SurfaceTexture): its frames go to that consumer (e.g. a TextureView) */
 	public SurfaceTexture surfaceTexture;
 	private android.graphics.Bitmap lockedBitmap;
@@ -69,6 +70,7 @@ public class Surface implements android.os.Parcelable {
 		source.readString(); // the name AOSP gives a surface of a view, none here
 		android.os.IBinder binder = source.readStrongBinder();
 		widget = 0;
+		atlView = null;
 		surfaceTexture = null;
 		atl_endpoint = null;
 		if (binder instanceof Endpoint) {
@@ -164,6 +166,9 @@ public class Surface implements android.os.Parcelable {
 	}
 
 	public void release() {
+		widget = 0;
+		atlView = null;
+		endpoint = null;
 		surfaceTexture = null;
 		atl_endpoint = null;
 		atl_imageReader = null;
@@ -184,6 +189,10 @@ public class Surface implements android.os.Parcelable {
 		if (widget == 0) { // a SurfaceTexture's: a buffer of its default size
 			lockedBitmap = android.graphics.Bitmap.createBitmap(surfaceTexture.getDefaultBufferWidth(), surfaceTexture.getDefaultBufferHeight(), android.graphics.Bitmap.Config.ARGB_8888);
 			return new android.graphics.Canvas(lockedBitmap);
+		}
+		if (atlView != null) {
+			if (inOutDirty != null) inOutDirty.set(0, 0, atlView.bufferWidth(), atlView.bufferHeight());
+			return atlView.beginFrame();
 		}
 		return new android.atl.GskCanvas(SurfaceView.native_createSnapshot());
 	}
@@ -232,7 +241,9 @@ public class Surface implements android.os.Parcelable {
 			throw new IllegalArgumentException("canvas object must be the same instance that was previously returned by lockCanvas");
 		if (!isValid())
 			throw new IllegalStateException("Surface has no native object.");
-		SurfaceView.native_postSnapshot(widget, ((android.atl.GskCanvas)canvas).snapshot);
+		android.atl.GskCanvas frame = (android.atl.GskCanvas)canvas;
+		frame.finishRecording(this);
+		SurfaceView.native_postSnapshot(widget, frame.snapshot);
 	}
 
 	/* API 30/31: only a hint for the display's refresh rate, which ATL does not adjust */

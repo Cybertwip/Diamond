@@ -81,7 +81,7 @@ final class ActivityRecords {
 		info.isRunning = true;
 		info.isVisible = current.atlWindowVisible();
 		ActivityManager.TaskDescription description = current.atlTaskDescription;
-		if (description != null) info.taskDescription = new ActivityManager.TaskDescription(description);
+		info.taskDescription = description == null ? null : new ActivityManager.TaskDescription(description);
 		return true;
 	}
 

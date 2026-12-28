@@ -2,6 +2,7 @@ package android.app;
 
 import android.content.Context;
 import android.content.DialogInterface;
+import android.os.Bundle;
 import android.util.TypedValue;
 import android.widget.DatePicker;
 import java.util.Calendar;
@@ -83,6 +84,24 @@ public class DatePickerDialog extends AlertDialog implements DialogInterface.OnC
 	/* AOSP: only puts the date into the picker again (mDatePicker.init()), the listener hears of it with OK; ATL's
 	 * GTK calendar shows the date already */
 	public void onDateChanged(DatePicker view, int year, int monthOfYear, int dayOfMonth) {
+		// A GTK day-selected callback already reflects the date in the widget.
+		// Sending it back during that callback would recursively change the calendar.
+		if (date_picker.getYear() != year || date_picker.getMonth() != monthOfYear
+		    || date_picker.getDayOfMonth() != dayOfMonth)
+			date_picker.init(year, monthOfYear, dayOfMonth, this);
+	}
+
+	@Override public Bundle onSaveInstanceState() {
+		Bundle state = super.onSaveInstanceState();
+		state.putInt("year", date_picker.getYear());
+		state.putInt("month", date_picker.getMonth());
+		state.putInt("day", date_picker.getDayOfMonth());
+		return state;
+	}
+
+	@Override public void onRestoreInstanceState(Bundle state) {
+		super.onRestoreInstanceState(state);
+		date_picker.init(state.getInt("year"), state.getInt("month"), state.getInt("day"), this);
 	}
 
 	public void setOnDateSetListener(DatePickerDialog.OnDateSetListener listener) {

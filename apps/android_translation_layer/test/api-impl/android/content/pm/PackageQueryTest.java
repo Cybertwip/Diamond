@@ -2,13 +2,20 @@
 package android.content.pm;
 
 import android.content.ComponentName;
+import android.content.ContextWrapper;
 import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.IntentSender;
 import android.content.res.Resources;
 import android.graphics.drawable.Drawable;
 import android.os.Bundle;
+import android.os.Parcel;
 import android.os.UserHandle;
+import java.io.File;
 import java.lang.reflect.Field;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Properties;
 import junit.framework.TestCase;
@@ -77,6 +84,12 @@ public class PackageQueryTest extends TestCase {
 			resourcePackage = info.packageName;
 			return null;
 		}
+	}
+
+	private static ContextWrapper context(PackageManager manager) {
+		return new ContextWrapper(null) {
+			@Override public PackageManager getPackageManager() { return manager; }
+		};
 	}
 
 	@Override protected void setUp() throws Exception {
@@ -181,5 +194,193 @@ public class PackageQueryTest extends TestCase {
 		PackageInfo full = registry.getPackagesHoldingPermissions(new String[]{CALL}, PackageInfoFlags.of(GET_PERMISSIONS)).get(0);
 		assertEquals(2, full.requestedPermissions.length);
 		assertTrue((full.requestedPermissionsFlags[0] & PackageInfo.REQUESTED_PERMISSION_GRANTED) != 0);
+	}
+
+	public void testInstantAndHiddenStateStayScopedToPackageAndUser() throws Exception {
+		ApplicationInfo app = registry.store.applicationInfo;
+		assertFalse(registry.isInstantApp(APP));
+		app.privateFlags |= ApplicationInfo.PRIVATE_FLAG_INSTANT | ApplicationInfo.PRIVATE_FLAG_HIDDEN;
+		assertTrue(registry.isInstantApp(APP));
+		assertFalse(registry.isInstantApp(OTHER));
+		assertFalse(registry.isInstantApp("absent"));
+		assertTrue(registry.getApplicationBlockedSettingAsUser(APP, android.os.Process.myUserHandle()));
+		assertFalse(registry.getApplicationBlockedSettingAsUser(APP, new UserHandle(UserHandle.myUserId() + 1)));
+		assertSame(app, ((PackageItemInfo)app).getApplicationInfo());
+		assertSame(app, ((PackageItemInfo)registry.entry).getApplicationInfo());
+		assertNull(new PackageItemInfo().getApplicationInfo());
+		missing(() -> registry.getInstallSourceInfo("absent"));
+	}
+
+	public void testMultiInstanceComponentOverridesApplication() throws Exception {
+		String key = "android.window.PROPERTY_SUPPORTS_MULTI_INSTANCE_SYSTEM_UI";
+		LauncherActivityInfo activity = new LauncherActivityInfo(context(registry), registry.entry,
+		    android.os.Process.myUserHandle());
+		assertFalse(activity.supportsMultiInstance());
+		registry.store.addProperty(new Property(key, true, APP, null));
+		assertTrue(activity.supportsMultiInstance());
+		missing(() -> registry.getProperty(key, ENTRY));
+		registry.store.addProperty(new Property(key, false, APP, ENTRY.getClassName()));
+		assertFalse(activity.supportsMultiInstance());
+		assertTrue(registry.getProperty(key, APP).getBoolean());
+		assertEquals(ENTRY.getClassName(), registry.getProperty(key, ENTRY).getClassName());
+		missing(() -> registry.getProperty(key, new ComponentName(OTHER, ENTRY.getClassName())));
+	}
+
+	public void testHomeActivityListAndExplicitDefault() {
+		List<ResolveInfo> homes = new ArrayList<>();
+		Registry manager = new Registry() {
+			@Override public List<ResolveInfo> queryIntentActivities(Intent intent, int flags) {
+				assertEquals(Intent.ACTION_MAIN, intent.getAction());
+				assertTrue(intent.hasCategory(Intent.CATEGORY_HOME));
+				assertTrue((flags & MATCH_DEFAULT_ONLY) != 0);
+				return homes;
+			}
+			@Override public int getPreferredActivities(List<IntentFilter> filters,
+			    List<ComponentName> activities, String name) {
+				IntentFilter filter = new IntentFilter(Intent.ACTION_MAIN);
+				filter.addCategory(Intent.CATEGORY_HOME);
+				filters.add(filter);
+				activities.add(ENTRY);
+				return 1;
+			}
+		};
+		ArrayList<ResolveInfo> results = new ArrayList<>();
+		results.add(new ResolveInfo());
+		assertNull(manager.getHomeActivities(results));
+		assertTrue(results.isEmpty());
+		ResolveInfo info = new ResolveInfo();
+		info.activityInfo = registry.entry;
+		homes.add(info);
+		assertEquals(ENTRY, manager.getHomeActivities(results));
+		assertEquals(homes, results);
+		assertEquals(0, registry.getPreferredActivities(null, null, null));
+		assertTrue(registry.getPreferredPackages(0).isEmpty());
+	}
+
+	public void testSharedLibraryNamesCollapseVersions() {
+		assertNull(registry.getSystemSharedLibraryNames());
+		Registry manager = new Registry() {
+			@Override public List<SharedLibraryInfo> getSharedLibraries(int flags) {
+				return Arrays.asList(
+				    new SharedLibraryInfo(null, APP, "lib", 1, SharedLibraryInfo.TYPE_STATIC, false),
+				    new SharedLibraryInfo(null, APP, "lib", 2, SharedLibraryInfo.TYPE_STATIC, false),
+				    new SharedLibraryInfo(null, OTHER, "sdk", 1, SharedLibraryInfo.TYPE_SDK_PACKAGE, false));
+			}
+		};
+		assertEquals(Arrays.asList("lib", "sdk"), Arrays.asList(manager.getSystemSharedLibraryNames()));
+	}
+
+	public void testLauncherMarketAndSystemAppsRespectUser() {
+		UserHandle owner = android.os.Process.myUserHandle();
+		UserHandle other = new UserHandle(UserHandle.myUserId() + 1);
+		Registry manager = new Registry() {
+			@Override public InstallSourceInfo getInstallSourceInfo(String name) {
+				assertEquals(OTHER, name);
+				return new InstallSourceInfo(APP, null, null, APP);
+			}
+			@Override public List<ResolveInfo> queryIntentActivities(Intent intent, int flags) {
+				assertEquals(Intent.ACTION_MAIN, intent.getAction());
+				assertTrue(intent.hasCategory(Intent.CATEGORY_APP_MARKET));
+				if (!APP.equals(intent.getPackage())) return Collections.emptyList();
+				ResolveInfo info = new ResolveInfo();
+				info.activityInfo = entry;
+				return Collections.singletonList(info);
+			}
+		};
+		manager.store.applicationInfo.flags |= ApplicationInfo.FLAG_SYSTEM;
+		LauncherApps launcher = new LauncherApps(context(manager));
+		assertEquals(Collections.singletonList(APP), launcher.getPreInstalledSystemPackages(owner));
+		assertTrue(launcher.getPreInstalledSystemPackages(other).isEmpty());
+		manager.entry.exported = false;
+		assertNull(launcher.getAppMarketActivityIntent(OTHER, owner));
+		manager.entry.exported = true;
+		assertNull(launcher.getAppMarketActivityIntent(OTHER, other));
+		assertNull(launcher.getAppMarketActivityIntent("unknown", owner));
+		IntentSender sender = launcher.getAppMarketActivityIntent(OTHER, owner);
+		assertNotNull(sender);
+		assertTrue(sender.getPendingIntent().isImmutable());
+		assertEquals(ENTRY, sender.getPendingIntent().getIntent().getComponent());
+	}
+
+	public void testSigningHistoryAndSchemeSurviveCopyAndParcel() {
+		Signature first = new Signature(new byte[]{1});
+		Signature current = new Signature(new byte[]{2});
+		Signature[] history = {first, current};
+		SigningInfo signing = new SigningInfo(SigningInfo.VERSION_SIGNING_BLOCK_V3,
+		    Collections.singleton(current), null, Arrays.asList(history));
+		history[0] = current;
+		SigningInfo copy = new SigningInfo(signing);
+		copy.getSigningCertificateHistory()[0] = current;
+		Parcel parcel = Parcel.obtain();
+		try {
+			copy.writeToParcel(parcel, 0);
+			parcel.setDataPosition(0);
+			SigningInfo restored = SigningInfo.CREATOR.createFromParcel(parcel);
+			assertEquals(SigningInfo.VERSION_SIGNING_BLOCK_V3, restored.getSchemeVersion());
+			assertTrue(restored.hasPastSigningCertificates());
+			assertEquals(Arrays.asList(first, current), Arrays.asList(restored.getSigningCertificateHistory()));
+			assertTrue(restored.signersMatchExactly(signing));
+			assertFalse(restored.signersMatchExactly(new SigningInfo(new Signature[]{first})));
+		} finally {
+			parcel.recycle();
+		}
+		SigningInfo single = new SigningInfo(1, Collections.singleton(first), null, Collections.singleton(first));
+		assertFalse(single.hasPastSigningCertificates());
+		assertEquals(first, single.getSigningCertificateHistory()[0]);
+		SigningInfo multiple = new SigningInfo(new Signature[]{first, current});
+		assertNull(multiple.getSigningCertificateHistory());
+		assertTrue(multiple.signersMatchExactly(new SigningInfo(new Signature[]{current, first})));
+		assertEquals(0, new SigningInfo().getSchemeVersion());
+	}
+
+	public void testSignatureQueriesDoNotTrustExtractedMetadata() {
+		Registry manager = new Registry() {
+			@Override public String[] getPackagesForUid(int uid) {
+				if (uid == 1) return new String[]{APP};
+				if (uid == 2) return new String[]{OTHER};
+				if (uid == 3) return new String[]{APP, OTHER};
+				return null;
+			}
+		};
+		assertEquals(SIGNATURE_UNKNOWN_PACKAGE, manager.checkSignatures(APP, "missing"));
+		assertEquals(SIGNATURE_UNKNOWN_PACKAGE, manager.checkSignatures(1, 99));
+		assertEquals(SIGNATURE_NEITHER_SIGNED, manager.checkSignatures(APP, APP));
+		assertEquals(SIGNATURE_NO_MATCH, manager.checkSignatures(APP, OTHER));
+		manager.store.mSignatures = new Signature[]{new Signature(new byte[]{1})};
+		assertEquals(SIGNATURE_MATCH, manager.checkSignatures(1, 1));
+		assertEquals(SIGNATURE_FIRST_NOT_SIGNED, manager.checkSignatures(OTHER, APP));
+		assertEquals(SIGNATURE_SECOND_NOT_SIGNED, manager.checkSignatures(1, 2));
+		manager.reader.mSignatures = manager.store.mSignatures.clone();
+		assertEquals(SIGNATURE_NO_MATCH, manager.checkSignatures(APP, OTHER));
+		assertEquals(SIGNATURE_NO_MATCH, manager.checkSignatures(1, 3));
+		assertEquals(SIGNATURE_NO_MATCH, manager.checkSignatures(3, 3));
+	}
+
+	public void testPackageLiteReadsOnlyTheRequestedArchive() throws Exception {
+		File archive = File.createTempFile("pm-empty", ".apk");
+		try {
+			try (java.util.zip.ZipOutputStream output = new java.util.zip.ZipOutputStream(
+			    new java.io.FileOutputStream(archive))) {
+				output.putNextEntry(new java.util.zip.ZipEntry("classes.dex"));
+				output.closeEntry();
+			}
+			assertNull(PackageParser.parsePackageLite(archive.getAbsolutePath(), 0));
+			// Exercise a real compiled manifest without carrying a binary APK fixture.
+			try (java.io.InputStream manifest = Resources.getSystem().getAssets().openNonAsset("AndroidManifest.xml");
+			     java.util.zip.ZipOutputStream output = new java.util.zip.ZipOutputStream(
+			         new java.io.FileOutputStream(archive))) {
+				output.putNextEntry(new java.util.zip.ZipEntry("AndroidManifest.xml"));
+				byte[] buffer = new byte[8192];
+				int count;
+				while ((count = manifest.read(buffer)) != -1) output.write(buffer, 0, count);
+				output.closeEntry();
+			}
+			PackageParser.PackageLite info = PackageParser.parsePackageLite(
+			    archive.getAbsolutePath(), PackageParser.PARSE_MUST_BE_APK);
+			assertNotNull(info);
+			assertEquals("android", info.packageName);
+		} finally {
+			archive.delete();
+		}
 	}
 }

@@ -37,12 +37,8 @@ import java.util.UUID;
  *     <li>Is a service which can place a call on behalf of the user.</li>
  * </ol>
  * <p>
- * ATL: AOSP's class (telecomm/framework/java/android/telecom/ConnectionService.java, android-16.0.0_r4) without
- * the Telecom side. ATL has no Telecom service, so nothing binds this service: onBind() has no IConnectionService
- * stub to return (null, which makes a bindService() client see a refused connection), the on* callbacks keep
- * AOSP's default bodies, and the connection/conference bookkeeping (add*, getAll*, removeConnection) is AOSP's
- * minus the calls on the ConnectionServiceAdapter (mAdapter), which would only talk to Telecom. The Remote*
- * calls end as in AOSP when RemoteConnectionManager holds no remote service.
+ * ATL binds this service locally for the owning app's self-managed accounts.
+ * Carrier and cross-process connections are left to the host.
  */
 public abstract class ConnectionService extends Service {
 	/**
@@ -71,11 +67,16 @@ public abstract class ConnectionService extends Service {
 		}
 	};
 
+	LocalTelecom localTelecom;
+	final class LocalBinder extends android.os.Binder {
+		ConnectionService service() { return ConnectionService.this; }
+	}
+
 	public ConnectionService() {}
 
 	@Override
 	public final IBinder onBind(Intent intent) {
-		return null;
+		return intent != null && SERVICE_INTERFACE.equals(intent.getAction()) ? new LocalBinder() : null;
 	}
 
 	@Override
@@ -89,22 +90,26 @@ public abstract class ConnectionService extends Service {
 		if (originalConnection == null || conference == null) {
 			throw new IllegalArgumentException("A NonNull parameter is null");
 		}
+		if (mIdByConference.containsKey(conference))
+			throw new IllegalArgumentException("This conference has already been added");
 		String id = mIdByConnection.get(originalConnection);
 		if (id != null) {
 			mConnectionById.remove(id);
 			mIdByConnection.remove(originalConnection);
+			originalConnection.removeConnectionListener(mConnectionListener);
+			originalConnection.unsetConnectionService(this);
 			onConnectionRemoved(originalConnection);
 		} else {
 			throw new IllegalArgumentException("Original connection not found in CS");
 		}
-		if (mIdByConference.containsKey(conference)) {
-			throw new IllegalArgumentException("This conference has already been added");
-		} else {
-			mConferenceById.put(id, conference);
-			mIdByConference.put(conference, id);
-			conference.addListener(mConferenceListener);
-		}
+		mConferenceById.put(id, conference);
+		mIdByConference.put(conference, id);
+		conference.addListener(mConferenceListener);
 		conference.setTelecomCallId(id);
+		if (localTelecom != null) {
+			localTelecom.added(this, conference);
+			localTelecom.removed(originalConnection);
+		}
 		onConferenceAdded(conference);
 	}
 
@@ -117,6 +122,7 @@ public abstract class ConnectionService extends Service {
 		String id = addConferenceInternal(conference);
 		if (id != null) {
 			conference.setTelecomCallId(id);
+			if (localTelecom != null) localTelecom.added(this, conference);
 			onConferenceAdded(conference);
 		}
 	}
@@ -134,12 +140,16 @@ public abstract class ConnectionService extends Service {
 	 * Call to inform Telecom that your {@link ConnectionService} has released call resource
 	 * (see {@link #onConnectionServiceFocusLost()}). AOSP forwards this to Telecom through the adapter.
 	 */
-	public final void connectionServiceFocusReleased() {}
+	public final void connectionServiceFocusReleased() {
+		LocalTelecom telecom = localTelecom;
+		if (telecom != null) telecom.focusReleased(this);
+	}
 
 	/* AOSP: public @SystemApi overload, used by addExistingConnection(PhoneAccountHandle, Connection) */
 	public final void addExistingConnection(@NonNull PhoneAccountHandle phoneAccountHandle,
 			@NonNull Connection connection, @Nullable Conference conference) {
 		addExistingConnectionInternal(phoneAccountHandle, connection);
+		if (conference != null && containsConference(conference)) conference.addConnection(connection);
 	}
 
 	/**
@@ -254,13 +264,14 @@ public abstract class ConnectionService extends Service {
 		return id;
 	}
 
-	private void addConnection(PhoneAccountHandle handle, String callId, Connection connection) {
+	void addConnection(PhoneAccountHandle handle, String callId, Connection connection) {
 		connection.setTelecomCallId(callId);
 		mConnectionById.put(callId, connection);
 		mIdByConnection.put(connection, callId);
 		connection.addConnectionListener(mConnectionListener);
 		connection.setConnectionService(this);
 		connection.setPhoneAccountHandle(handle);
+		if (localTelecom != null) localTelecom.added(this, connection);
 		onConnectionAdded(connection);
 	}
 
@@ -271,6 +282,7 @@ public abstract class ConnectionService extends Service {
 		if (id != null) {
 			mConnectionById.remove(id);
 			mIdByConnection.remove(connection);
+			if (localTelecom != null) localTelecom.removed(connection);
 			onConnectionRemoved(connection);
 		}
 	}
@@ -299,6 +311,7 @@ public abstract class ConnectionService extends Service {
 			String id = mIdByConference.get(conference);
 			mConferenceById.remove(id);
 			mIdByConference.remove(conference);
+			if (localTelecom != null) localTelecom.removed(conference);
 			onConferenceRemoved(conference);
 		}
 	}

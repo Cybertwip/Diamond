@@ -47,6 +47,26 @@ public class WindowManagerGlobal {
 		}
 	}
 
+	ViewGroup findWindowRoot(android.os.IBinder token) {
+		synchronized (mLock) {
+			for (int i = mViews.size() - 1; i >= 0; i--) {
+				View v = mViews.get(i);
+				if (v instanceof ViewGroup && token == v.getWindowToken()) return (ViewGroup)v;
+			}
+			return null;
+		}
+	}
+
+	void bringWindowToFront(View view) {
+		synchronized (mLock) {
+			int index = mViews.indexOf(view);
+			if (index < 0 || index == mViews.size() - 1) return;
+			mViews.remove(index);
+			mViews.add(view);
+		}
+		notifyWindowViewsListeners();
+	}
+
 	void viewAdded(View view) {
 		synchronized (mLock) {
 			mViews.add(view);
@@ -65,6 +85,7 @@ public class WindowManagerGlobal {
 		Map<Consumer<List<View>>, Executor> listeners;
 		List<View> views;
 		synchronized (mLock) {
+			if (mWindowViewsListeners.isEmpty()) return;
 			listeners = new LinkedHashMap<>(mWindowViewsListeners);
 			views = new ArrayList<>(mViews);
 		}

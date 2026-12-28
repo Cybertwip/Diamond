@@ -245,8 +245,8 @@ public final class TvContract {
 	}
 
 	public static void requestChannelBrowsable(Context context, long channelId) {
-		/* AOSP: TvInputManager.requestChannelBrowsable(); ATL's TvInputManager has no TV input service to
-		 * forward the request to, as on a device without one */
+		TvInputManager manager = (TvInputManager) context.getSystemService(Context.TV_INPUT_SERVICE);
+		if (manager != null) manager.requestChannelBrowsable(buildChannelUri(channelId));
 	}
 
 	private TvContract() {}

@@ -33,6 +33,13 @@ struct _SurfaceViewWidget {
 	GArray *layers;
 	int frame_width;
 	int frame_height;
+	/* Java canvas frames stay as immutable render nodes until GTK composites them.
+	 * current_node belongs to GTK. The posting thread only replaces pending_node. */
+	GskRenderNode *current_node;
+	GskRenderNode *pending_node;
+	gboolean pending_canvas;
+	gboolean scheduled_canvas;
+	gint buffer_width, buffer_height;
 };
 
 struct surface_view_layer {

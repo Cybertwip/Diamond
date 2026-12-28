@@ -58,6 +58,8 @@ public class Settings {
 				case "limit_ad_tracking":
 				case "user_setup_complete":
 					return "1";
+				case "tv_input_hidden_inputs":
+				case "tv_input_custom_labels":
 				case LONG_PRESS_TIMEOUT:
 				case MULTI_PRESS_TIMEOUT:
 				case KEY_REPEAT_TIMEOUT_MS:

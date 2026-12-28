@@ -44,7 +44,9 @@ public class AppWidgetHostView extends FrameLayout {
 
 	void viewDataChanged(int viewId) {
 		View target = findViewById(viewId);
-		if (target instanceof AdapterView<?>) {
+		if (target instanceof android.widget.AbsListView) {
+			((android.widget.AbsListView)target).deferNotifyDataSetChanged();
+		} else if (target instanceof AdapterView<?>) {
 			Adapter adapter = ((AdapterView<?>)target).getAdapter();
 			if (adapter instanceof BaseAdapter)
 				((BaseAdapter)adapter).notifyDataSetChanged();

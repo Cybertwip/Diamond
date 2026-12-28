@@ -1,6 +1,11 @@
 package android.widget;
 
 import android.app.PendingIntent;
+import android.appwidget.AppWidgetHostView;
+import android.content.ComponentName;
+import android.content.ServiceConnection;
+import android.os.IBinder;
+import android.os.RemoteException;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.ColorStateList;
@@ -31,8 +36,7 @@ import java.util.Map;
  * the setters record actions (as in AOSP addAction()) and apply()/reapply() inflate the layout and run them
  * on the views (AOSP performApply()). AppWidgetHostView applies in-process widget updates.
  * The parcel format is ATL's own (only read back by this class), not AOSP's wire format.
- * Not ported: RemoteViewsAdapter binding for setRemoteAdapter(int, Intent) (needs the app widget service),
- * view recycling/async apply, @RemotableViewMethod checks, shared element transitions.
+ * Not ported: view recycling/async apply, @RemotableViewMethod checks, shared element transitions.
  */
 public class RemoteViews implements Parcelable, Cloneable {
 
@@ -476,8 +480,9 @@ public class RemoteViews implements Parcelable, Cloneable {
 		setColorStateList(viewId, "setTextColor", colors);
 	}
 
-	/** Needs RemoteViewsAdapter and the app widget service (not in ATL): recorded nowhere, as before. */
-	public void setRemoteAdapter(int viewId, Intent intent) {}
+	public void setRemoteAdapter(int viewId, Intent intent) {
+		addAction(new SetRemoteViewsAdapterIntent(viewId, new Intent(intent)));
+	}
 
 	/* AOSP setRemoteAdapter(int appWidgetId, int viewId, Intent) (deprecated) -> setRemoteAdapter(viewId, intent) */
 	public void setRemoteAdapter(int appWidgetId, int viewId, Intent intent) {
@@ -757,6 +762,7 @@ public class RemoteViews implements Parcelable, Cloneable {
 			case NightModeReflectionAction.TAG:
 				return new NightModeReflectionAction(viewId, p);
 			case ResourceReflectionAction.TAG:
+			case ResourceReflectionAction.ATTRIBUTE_TAG:
 				return new ResourceReflectionAction(viewId, p);
 			case ComplexUnitDimensionReflectionAction.TAG:
 				return new ComplexUnitDimensionReflectionAction(viewId, p);
@@ -788,6 +794,8 @@ public class RemoteViews implements Parcelable, Cloneable {
 				return new SetOnCheckedChangeResponse(viewId, RemoteResponse.read(p));
 			case SetPendingIntentTemplate.TAG:
 				return new SetPendingIntentTemplate(viewId, (PendingIntent)p.readParcelable(RemoteViews.class.getClassLoader()));
+			case SetRemoteViewsAdapterIntent.TAG:
+				return new SetRemoteViewsAdapterIntent(viewId, p.readTypedObject(Intent.CREATOR));
 			case SetRemoteCollectionItemListAdapterAction.TAG:
 				return new SetRemoteCollectionItemListAdapterAction(viewId, new RemoteCollectionItems(p));
 			default:
@@ -1008,6 +1016,7 @@ public class RemoteViews implements Parcelable, Cloneable {
 	/* AOSP ResourceReflectionAction and AttributeReflectionAction (attr = true): resolved at apply time */
 	private static final class ResourceReflectionAction extends BaseReflectionAction {
 		static final int TAG = 24;
+		static final int ATTRIBUTE_TAG = 32;
 		final int resourceType;
 		final int resId;
 		final boolean attr;
@@ -1072,7 +1081,7 @@ public class RemoteViews implements Parcelable, Cloneable {
 			}
 		}
 
-		int getActionTag() { return TAG; }
+		int getActionTag() { return attr ? ATTRIBUTE_TAG : TAG; }
 
 		void write(Parcel dest, int flags) {
 			dest.writeString(methodName);
@@ -1617,10 +1626,44 @@ public class RemoteViews implements Parcelable, Cloneable {
 		}
 	}
 
+	private static final class SetRemoteViewsAdapterIntent extends Action {
+		static final int TAG = 10;
+		final Intent intent;
+
+		SetRemoteViewsAdapterIntent(int viewId, Intent intent) {
+			this.viewId = viewId;
+			this.intent = intent;
+		}
+
+		@Override int getActionTag() { return TAG; }
+
+		@Override String getUniqueKey() { return "33_" + viewId; }
+
+		@Override void write(Parcel dest, int flags) {
+			dest.writeTypedObject(intent, flags);
+		}
+
+		@Override void apply(View root, ViewGroup rootParent) {
+			View target = root.findViewById(viewId);
+			if (!(rootParent instanceof AppWidgetHostView) || !(target instanceof AbsListView))
+				return;
+			AppWidgetHostView host = (AppWidgetHostView)rootParent;
+			if (intent.getComponent() == null || host.getAppWidgetInfo() == null
+			    || host.getAppWidgetInfo().provider == null || !intent.getComponent().getPackageName()
+			        .equals(host.getAppWidgetInfo().provider.getPackageName()))
+				return;
+			Intent request = new Intent(intent);
+			request.putExtra("remoteAdapterAppWidgetId", host.getAppWidgetId());
+			((AbsListView)target).setRemoteViewsAdapter(request);
+		}
+	}
+
 	/* AOSP SetRemoteCollectionItemListAdapterAction (adapter: AOSP RemoteCollectionItemsAdapter) */
 	private static final class SetRemoteCollectionItemListAdapterAction extends Action {
 		static final int TAG = 31;
 		final RemoteCollectionItems items;
+
+		@Override String getUniqueKey() { return "33_" + viewId; }
 
 		SetRemoteCollectionItemListAdapterAction(int viewId, RemoteCollectionItems items) {
 			this.viewId = viewId;
@@ -1643,6 +1686,82 @@ public class RemoteViews implements Parcelable, Cloneable {
 
 		void write(Parcel dest, int flags) {
 			items.writeToParcel(dest, flags);
+		}
+	}
+
+	// A service-backed list binds only while attached. The factory runs on a
+	// worker, and the result is discarded if the widget was rebound meanwhile.
+	static final class CollectionConnection implements ServiceConnection {
+		private final AbsListView target;
+		private final Intent request;
+		private boolean bound;
+		private IBinder binder;
+		private int generation;
+
+		CollectionConnection(AbsListView target, Intent request) {
+			this.target = target;
+			this.request = new Intent(request);
+		}
+
+		void bind() {
+			if (bound)
+				return;
+			bound = true;
+			try {
+				bound = target.getContext().bindService(request, this, Context.BIND_AUTO_CREATE);
+			} catch (RuntimeException e) {
+				bound = false;
+				android.util.Log.w("RemoteViews", "Unable to bind collection", e);
+			}
+		}
+
+		void unbind() {
+			generation++;
+			binder = null;
+			if (bound) {
+				bound = false;
+				target.getContext().unbindService(this);
+			}
+		}
+
+		@Override public void onServiceConnected(ComponentName name, IBinder service) {
+			if (!bound)
+				return;
+			binder = service;
+			refresh();
+		}
+
+		@Override public void onServiceDisconnected(ComponentName name) {
+			binder = null;
+			generation++;
+		}
+
+		@Override public void onNullBinding(ComponentName name) {
+			unbind();
+		}
+
+		@Override public void onBindingDied(ComponentName name) {
+			unbind();
+			if (target.isAttachedToWindow())
+				bind();
+		}
+
+		void refresh() {
+			IBinder service = binder;
+			if (service == null)
+				return;
+			int token = ++generation;
+			android.os.AsyncTask.THREAD_POOL_EXECUTOR.execute(() -> {
+				try {
+					RemoteCollectionItems items = RemoteViewsService.load(service);
+					target.post(() -> {
+						if (generation == token && binder == service)
+							target.installRemoteAdapter(new CollectionAdapter(items));
+					});
+				} catch (RemoteException | RuntimeException e) {
+					android.util.Log.w("RemoteViews", "Unable to load collection", e);
+				}
+			});
 		}
 	}
 

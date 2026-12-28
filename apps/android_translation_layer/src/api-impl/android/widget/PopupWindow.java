@@ -684,7 +684,14 @@ public class PopupWindow {
 	}
 
 	public void update(View anchor, int xoff, int yoff, int width, int height) {
-		gtk(() -> native_update(popover, anchor.gtkWidget(), anchor.getWidth(), anchor.getHeight(), xoff, yoff, width, height,
+		if (!isShowing() || !hasContentView())
+			return;
+		if (mAnchor == null || mAnchor.get() != anchor)
+			attachToAnchor(anchor, xoff, yoff, anchored_gravity);
+		mAnchorXoff = xoff;
+		mAnchorYoff = yoff;
+		update(width, height);
+		gtk(() -> native_update(popover, anchor.gtkWidget(), anchor.getWidth(), anchor.getHeight(), xoff, yoff, -1, -1,
 		              Gravity.getAbsoluteGravity(anchored_gravity, anchor.getLayoutDirection()), overlap_anchor));
 	}
 
@@ -756,22 +763,34 @@ public class PopupWindow {
 
 	/** AOSP setWidth(): a size, MATCH_PARENT (the width of the app's window) or WRAP_CONTENT */
 	public void setWidth(int width) {
-		mWrapWidth = width == ViewGroup.LayoutParams.WRAP_CONTENT;
-		applyWrapContent();
 		mWidth = width;
-		gtk(() -> native_setWidth(popover, width));
+		applyWidth();
 	}
 
 	/** AOSP setHeight(): a size, MATCH_PARENT (the height of the app's window) or WRAP_CONTENT */
 	public void setHeight(int height) {
-		mWrapHeight = height == ViewGroup.LayoutParams.WRAP_CONTENT;
-		applyWrapContent();
 		mHeight = height;
-		gtk(() -> native_setHeight(popover, height));
+		applyHeight();
 	}
 
 	private boolean mWrapWidth, mWrapHeight;
-	private int mWidth, mHeight; // for getWidth()/getHeight() off the main thread
+	private int mWidth = ViewGroup.LayoutParams.WRAP_CONTENT;
+	private int mHeight = ViewGroup.LayoutParams.WRAP_CONTENT;
+	private int mWidthMode, mHeightMode;
+
+	private void applyWidth() {
+		int width = mWidthMode < 0 ? mWidthMode : mWidth;
+		mWrapWidth = width == ViewGroup.LayoutParams.WRAP_CONTENT;
+		applyWrapContent();
+		gtk(() -> native_setWidth(popover, width));
+	}
+
+	private void applyHeight() {
+		int height = mHeightMode < 0 ? mHeightMode : mHeight;
+		mWrapHeight = height == ViewGroup.LayoutParams.WRAP_CONTENT;
+		applyWrapContent();
+		gtk(() -> native_setHeight(popover, height));
+	}
 	private boolean mTouchable = true; // for isTouchable() off the main thread
 	private View mShownView;
 	private ViewGroup.LayoutParams mWrapParams;
@@ -780,7 +799,7 @@ public class PopupWindow {
 	 * big as its content measures. ATL's popover shows the view directly; a view without LayoutParams would be
 	 * MATCH_PARENT there and never measured, so it gets those of the window */
 	private void applyWrapContent() {
-		if (mShownView == null || (!mWrapWidth && !mWrapHeight))
+		if (mShownView == null || (!mWrapWidth && !mWrapHeight && mWrapParams == null))
 			return;
 		ViewGroup.LayoutParams params = mShownView.getLayoutParams();
 		if (params == null || params == mWrapParams)
@@ -790,11 +809,11 @@ public class PopupWindow {
 	}
 
 	public int getWidth() {
-		return gtkReady() ? native_getWidth(popover) : mWidth;
+		return mWidth;
 	}
 
 	public int getHeight() {
-		return gtkReady() ? native_getHeight(popover) : mHeight;
+		return mHeight;
 	}
 
 	/* AOSP computeGravity(): the gravity of the last showAtLocation(), START | TOP before any (here made absolute
@@ -832,10 +851,14 @@ public class PopupWindow {
 		}
 	}
 
-	/** AOSP PopupWindow.update(): a shown popup takes over changed animation, flags and gravity. ATL's setters
-	 * (setFocusable(), setTouchable(), setOutsideTouchable()) change the GtkPopover right away, so nothing is left
-	 * to apply */
-	public void update() {}
+	/** Refresh the layout and flags of a visible popup and realign a drop-down. */
+	public void update() {
+		if (!isShowing() || !hasContentView())
+			return;
+		applyWidth();
+		applyHeight();
+		alignToAnchor();
+	}
 
 	/** AOSP PopupWindow.update(int, int): update(p.x, p.y, width, height, false), the size at the current
 	 * position (-1 keeps a dimension) */
@@ -846,7 +869,13 @@ public class PopupWindow {
 			setHeight(height);
 	}
 
-	public void setWindowLayoutMode(int widthSpec, int heightSpec) {}
+	@Deprecated
+	public void setWindowLayoutMode(int widthSpec, int heightSpec) {
+		mWidthMode = widthSpec;
+		mHeightMode = heightSpec;
+		applyWidth();
+		applyHeight();
+	}
 
 	public boolean isTouchable() {
 		return gtkReady() ? native_isTouchable(popover) : mTouchable;

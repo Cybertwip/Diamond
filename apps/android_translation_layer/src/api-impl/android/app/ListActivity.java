@@ -213,11 +213,11 @@ public class ListActivity extends Activity {
 	 *
 	 *@see Activity#onRestoreInstanceState(Bundle)
 	 */
-	/*@Override
+	@Override
 	protected void onRestoreInstanceState(Bundle state) {
 		ensureList();
 		super.onRestoreInstanceState(state);
-	}*/
+	}
 
 	/**
 	 * @see Activity#onDestroy()
@@ -244,10 +244,7 @@ public class ListActivity extends Activity {
 			    "Your content must have a ListView whose id attribute is "
 			    + "'android.R.id.list'");
 		}
-		if (emptyView != null) {
-			// FIXME
-			//mList.setEmptyView(emptyView);
-		}
+		if (emptyView != null) mList.setEmptyView(emptyView);
 		mList.setOnItemClickListener(mOnClickListener);
 		if (mFinishedStart) {
 			setListAdapter(mAdapter);
@@ -274,23 +271,21 @@ public class ListActivity extends Activity {
 	 * @param position
 	 */
 	public void setSelection(int position) {
-		mList.setSelection(position);
+		getListView().setSelection(position);
 	}
 
 	/**
 	 * Get the position of the currently selected list item.
 	 */
 	public int getSelectedItemPosition() {
-		//return mList.getSelectedItemPosition();
-		return 0; // FIXME
+		return getListView().getSelectedItemPosition();
 	}
 
 	/**
 	 * Get the cursor row ID of the currently selected list item.
 	 */
 	public long getSelectedItemId() {
-		//return mList.getSelectedItemId();
-		return 0; // FIXME
+		return getListView().getSelectedItemId();
 	}
 
 	/**
@@ -312,16 +307,12 @@ public class ListActivity extends Activity {
 		if (mList != null) {
 			return;
 		}
-		try {
-			setContentView(com.android.internal.R.layout.list_content_simple);
-		} catch (Exception e) {
-			e.printStackTrace();
-		}
+		setContentView(com.android.internal.R.layout.list_content_simple);
 	}
 
 	private AdapterView.OnItemClickListener mOnClickListener = new AdapterView.OnItemClickListener() {
 		public void onItemClick(AdapterView parent, View v, int position, long id) {
-			//onListItemClick((ListView)parent, v, position, id);
+			onListItemClick((ListView)parent, v, position, id);
 		}
 	};
 }

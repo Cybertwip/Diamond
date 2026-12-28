@@ -700,10 +700,12 @@ public final class ATLLoadedApp {
 					HashMap<ServiceConnection, Integer> pending = null;
 					if (r == null) {
 						int serviceFlags = 0;
+						int foregroundTypes = ServiceInfo.FOREGROUND_SERVICE_TYPE_NONE;
 						String splitName = null;
 						for (PackageParser.Service s : pkg.services) {
 							if (className.equals(s.className)) {
 								serviceFlags = s.info.flags;
+								foregroundTypes = s.info.getForegroundServiceType();
 								splitName = s.info.splitName;
 							}
 						}
@@ -715,6 +717,7 @@ public final class ATLLoadedApp {
 						    pkg.applicationInfo.theme);
 						if (splitName != null)
 							context = context.createContextForSplit(splitName);
+						service.atlSetManifestForegroundTypes(foregroundTypes);
 						service.attachBaseContext(context);
 						service.onCreate();
 						r = new ServiceRecord(service, serviceFlags);

@@ -69,6 +69,7 @@ public class AppWidgetManager {
 		final AppWidgetProviderInfo info;
 		final Bundle options = new Bundle();
 		RemoteViews views;
+		long version;
 
 		Widget(AppWidgetHostView view, AppWidgetProviderInfo info) {
 			host = new WeakReference<>(view);
@@ -247,14 +248,16 @@ public class AppWidgetManager {
 
 	// Avoid calling application code under LOCK. A queued update for an old
 	// binding must never land in a different widget which reused its id.
-	private static void dispatch(int id, Widget widget, HostAction action) {
+	// Discard stale layouts when a newer main-thread update overtakes a
+	// posted one. Data notifications are independent of layout versions.
+	private static void dispatch(int id, Widget widget, long version, HostAction action) {
 		AppWidgetHostView host = widget.host.get();
 		if (host == null)
 			return;
 		Handler handler = host.getHandler();
 		Runnable deliver = () -> {
 			synchronized (LOCK) {
-				if (WIDGETS.get(id) != widget)
+				if (WIDGETS.get(id) != widget || (version != 0 && version != widget.version))
 					return;
 			}
 			action.apply(host);
@@ -271,6 +274,7 @@ public class AppWidgetManager {
 		for (int id : ids) {
 			Widget widget;
 			RemoteViews current;
+			long version;
 			synchronized (LOCK) {
 				widget = WIDGETS.get(id);
 				if (widget == null || widget.host.get() == null)
@@ -282,9 +286,10 @@ public class AppWidgetManager {
 				} else {
 					widget.views = views == null ? null : new RemoteViews(views);
 				}
+				version = ++widget.version;
 				current = widget.views == null ? null : new RemoteViews(widget.views);
 			}
-			dispatch(id, widget, host -> host.updateAppWidget(current));
+			dispatch(id, widget, version, host -> host.updateAppWidget(current));
 		}
 	}
 
@@ -321,7 +326,7 @@ public class AppWidgetManager {
 				widget = WIDGETS.get(id);
 			}
 			if (widget != null)
-				dispatch(id, widget, host -> host.viewDataChanged(viewId));
+				dispatch(id, widget, 0, host -> host.viewDataChanged(viewId));
 		}
 	}
 

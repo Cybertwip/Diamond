@@ -8,7 +8,7 @@ import android.os.Parcel;
  * ActivityManager.RecentTaskInfo and RunningTaskInfo. ATL has the public fields plus the hidden userId,
  * taskId, isRunning and isVisible; the other hidden fields (configuration, window token, PiP, app compat
  * info, ...) have no ATL counterpart. readTaskFromParcel()/writeTaskToParcel() keep the AOSP order of
- * these fields; ATL has no Parcelable TaskDescription, so taskDescription is not parcelled. */
+ * the supported fields. */
 public class TaskInfo {
 	/** @hide */
 	public int userId;
@@ -50,6 +50,7 @@ public class TaskInfo {
 		topActivity = ComponentName.readFromParcel(source);
 		origActivity = ComponentName.readFromParcel(source);
 		numActivities = source.readInt();
+		taskDescription = source.readTypedObject(ActivityManager.TaskDescription.CREATOR);
 		isVisible = source.readBoolean();
 	}
 
@@ -63,6 +64,7 @@ public class TaskInfo {
 		ComponentName.writeToParcel(topActivity, dest);
 		ComponentName.writeToParcel(origActivity, dest);
 		dest.writeInt(numActivities);
+		dest.writeTypedObject(taskDescription, flags);
 		dest.writeBoolean(isVisible);
 	}
 }

@@ -2,6 +2,7 @@ package android.os;
 
 import android.atl.ATLBinderConnection;
 import android.util.Slog;
+import java.io.FileDescriptor;
 import java.util.ArrayList;
 
 /**
@@ -48,10 +49,35 @@ public final class BinderProxy implements IBinder {
 		Parcel reply = Parcel.obtain();
 		try {
 			transact(INTERFACE_TRANSACTION, data, reply, 0);
+			return reply.readString();
 		} catch (RemoteException e) {
 			return null;
+		} finally {
+			data.recycle();
+			reply.recycle();
 		}
-		return reply.readString();
+	}
+
+	@Override public void dump(FileDescriptor fd, String[] args) throws RemoteException {
+		requestDump(fd, args, 0);
+	}
+
+	@Override public void dumpAsync(FileDescriptor fd, String[] args) throws RemoteException {
+		requestDump(fd, args, FLAG_ONEWAY);
+	}
+
+	private void requestDump(FileDescriptor fd, String[] args, int flags) throws RemoteException {
+		Parcel data = Parcel.obtain();
+		Parcel reply = flags == 0 ? Parcel.obtain() : null;
+		try {
+			data.writeFileDescriptor(fd);
+			data.writeStringArray(args);
+			transact(DUMP_TRANSACTION, data, reply, flags);
+			if (reply != null) reply.readException();
+		} finally {
+			data.recycle();
+			if (reply != null) reply.recycle();
+		}
 	}
 
 	@Override

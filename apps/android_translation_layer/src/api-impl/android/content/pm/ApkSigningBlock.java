@@ -16,7 +16,7 @@ final class ApkSigningBlock {
 	private static final int ID_V3 = 0xf05368c0;
 	private static final int EOCD_SIZE = 22;
 
-	static Signature[] readSignatures(String apkPath) {
+	static SigningInfo readSignatures(String apkPath) {
 		try (RandomAccessFile apk = new RandomAccessFile(apkPath, "r")) {
 			// the end of central directory record tells where the central directory (and so the signing block before it) is
 			byte[] tail = new byte[(int)Math.min(apk.length(), 0xffff + EOCD_SIZE)];
@@ -45,8 +45,11 @@ final class ApkSigningBlock {
 			while (buf.hasRemaining()) {
 				ByteBuffer pair = slice(buf, (int)buf.getLong());
 				int id = pair.getInt();
-				if (id == ID_V2 || id == ID_V3)
-					return readSigners(pair);
+				if (id == ID_V2 || id == ID_V3) {
+					Signature[] signers = readSigners(pair);
+					return signers == null ? null : new SigningInfo(signers,
+					    id == ID_V2 ? SigningInfo.VERSION_SIGNING_BLOCK_V2 : SigningInfo.VERSION_SIGNING_BLOCK_V3);
+				}
 			}
 		} catch (Exception e) { // I/O errors or a malformed block
 			Slog.w("ApkSigningBlock", "Unable to read APK signing block of " + apkPath, e);

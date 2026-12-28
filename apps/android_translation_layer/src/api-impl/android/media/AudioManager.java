@@ -116,6 +116,7 @@ public class AudioManager {
 	private native void nativeSetStreamVolume(int volume);
 	private native int nativeGetStreamVolume();
 	private native boolean nativeIsStreamMute();
+	private static native boolean nativeWiredHeadset();
 
 	public AudioManager() {
 	}
@@ -138,10 +139,16 @@ public class AudioManager {
 		}
 	}
 
-	/* hidden in AOSP (@UnsupportedAppUsage), used by cubeb (Firefox): the output latency in ms; FIXME arbitrary like
-	 * the properties above (a few buffers of PROPERTY_OUTPUT_FRAMES_PER_BUFFER) */
+	/* Estimate output latency from the actual ALSA buffer negotiated for the
+	 * stream. Keep the nominal value before a track opens and for non-PCM players. */
 	public int getOutputLatency(int streamType) {
-		return OUTPUT_LATENCY_MS;
+		int latency = 0;
+		synchronized (playbackOutputs) {
+			for (PlaybackOutput output : playbackOutputs.keySet()) {
+				if (output.stream == streamType) latency = Math.max(latency, output.latencyMs);
+			}
+		}
+		return latency == 0 ? OUTPUT_LATENCY_MS : latency;
 	}
 
 	/* AOSP AudioManager.OnAudioFocusChangeListener */
@@ -192,6 +199,8 @@ public class AudioManager {
 	}
 
 	public int getStreamMaxVolume(int streamType) {
+		// The internal stream table includes SCO, enforced, TTS and assistant.
+		if (streamType < 0 || streamType > 11) throw new IllegalArgumentException("Invalid stream type " + streamType);
 		return 100;
 	}
 
@@ -237,20 +246,38 @@ public class AudioManager {
 	 */
 	public void setParameters(String keyValuePairs) {}
 
-	public boolean isWiredHeadsetOn() {
-		return false;
+	// Reading sysfs on every device query can stall the playback thread.
+	private static long jackChecked;
+	private static boolean jackPresent;
+	private static synchronized boolean wiredJack() {
+		long now = android.os.SystemClock.elapsedRealtime();
+		if (jackChecked == 0 || now - jackChecked >= 250) {
+			jackPresent = nativeWiredHeadset();
+			jackChecked = now;
+		}
+		return jackPresent;
 	}
 
-	private int mLastStreamVolume;
+	public boolean isWiredHeadsetOn() { return wiredJack(); }
+
+	private static volatile int mLastStreamVolume;
 
 	public void setStreamVolume(int streamType, int index, int flags) {
-		mLastStreamVolume = Math.max(0, Math.min(index, getStreamMaxVolume(streamType)));
-		nativeSetStreamVolume(mLastStreamVolume);
+		int level = Math.max(0, Math.min(index, getStreamMaxVolume(streamType)));
+		mLastStreamVolume = level;
+		nativeSetStreamVolume(level);
 	}
 
-	/* AOSP: AudioService.isVolumeFixed() is config_useFixedVolume, false; ATL sets the volume (nativeSetStreamVolume) */
+	private static boolean configuration(int id, boolean fallback) {
+		try {
+			return android.content.res.Resources.getSystem().getBoolean(id);
+		} catch (android.content.res.Resources.NotFoundException absent) {
+			return fallback;
+		}
+	}
+
 	public boolean isVolumeFixed() {
-		return false;
+		return configuration(com.android.internal.R.bool.config_useFixedVolume, false);
 	}
 
 	/* AOSP AudioManager.isStreamMute(): whether the stream is muted. ATL has the mute switch of the ALSA
@@ -260,7 +287,7 @@ public class AudioManager {
 		    && currentRingerMode != RINGER_MODE_NORMAL) || nativeIsStreamMute();
 	}
 
-	private boolean mStreamMuted;
+	private volatile boolean mStreamMuted;
 
 	/* AOSP AudioManager.adjustStreamVolume(): moves the volume index of the stream by one step in the given
 	 * direction, or mutes/unmutes it. ATL has one volume for every stream, so this goes through
@@ -300,6 +327,13 @@ public class AudioManager {
 	static final class PlaybackOutput {
 		private static final AtomicInteger nextId = new AtomicInteger(1);
 		private final int id = nextId.getAndIncrement();
+		private int stream, latencyMs;
+
+		void configure(int streamType, int frames, int sampleRate) {
+			stream = streamType;
+			latencyMs = frames > 0 && sampleRate > 0
+			    ? (int)Math.min(Integer.MAX_VALUE, (1000L * frames + sampleRate - 1) / sampleRate) : 0;
+		}
 
 		void update(AudioAttributes attributes, boolean active) {
 			synchronized (playbackOutputs) {
@@ -385,7 +419,7 @@ public class AudioManager {
 	/* AOSP AudioManager.isBluetoothScoAvailableOffCall(): the resource config_bluetooth_sco_off_call, true in AOSP's
 	 * core/res/res/values/config.xml */
 	public boolean isBluetoothScoAvailableOffCall() {
-		return true;
+		return configuration(com.android.internal.R.bool.config_bluetooth_sco_off_call, true);
 	}
 
 	/* AOSP AudioManager.dispatchMediaKeyEvent() -> MediaSessionLegacyHelper.sendMediaButtonEvent(keyEvent, false)
@@ -453,7 +487,6 @@ public class AudioManager {
 			sMicrophoneMute = on;
 		}
 	}
-	public void unloadSoundEffects() {}
 
 	/* AOSP AudioManager.generateAudioSessionId(): a new session id, > 0 (AudioSystem.newAudioSessionId()) */
 	private static final java.util.concurrent.atomic.AtomicInteger sNextAudioSessionId = new java.util.concurrent.atomic.AtomicInteger(1);
@@ -475,6 +508,8 @@ public class AudioManager {
 		java.util.ArrayList<AudioDeviceInfo> devices = new java.util.ArrayList<>();
 		if ((flags & GET_DEVICES_OUTPUTS) != 0) {
 			devices.add(new AudioDeviceInfo(1, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, "default", true));
+			if (isWiredHeadsetOn())
+				devices.add(new AudioDeviceInfo(3, AudioDeviceInfo.TYPE_WIRED_HEADPHONES, "default", true));
 			for (String[] d : BluetoothRoutes.a2dpSinks())
 				devices.add(new AudioDeviceInfo(BluetoothRoutes.id(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, d[0]), AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, d[1], true, d[0]));
 			for (String[] d : BluetoothRoutes.headsets())
@@ -816,11 +851,129 @@ public class AudioManager {
 	/* AOSP AudioManager.FX_KEY_CLICK: the standard key click sound */
 	public static final int FX_KEY_CLICK = 0;
 
-	public void playSoundEffect(int effectType) {}
+	private static final int NUM_SOUND_EFFECTS = 16;
+	private static final int EFFECT_RATE = 16000;
+	private static final int EFFECT_FRAMES = EFFECT_RATE / 32;
 
-	/* AOSP AudioManager.playSoundEffect(int, float): like playSoundEffect(int), with a volume */
+	// This runtime has no /system/media/audio/ui pack. Generate short, damped
+	// button impulses locally, with a different timbre for the special keys.
+	static short[] soundSample(int effect) {
+		int[] resonance = {1100, 1350, 880, 950, 1250, 1400, 800, 650, 1050, 320, 740, 1160,
+				1210, 1260, 1310, 1360};
+		short[] samples = new short[EFFECT_FRAMES];
+		double frequency = resonance[effect] * 2 * Math.PI / EFFECT_RATE;
+		for (int i = 0; i < samples.length; i++) {
+			double env = Math.exp(-7.0 * i / samples.length);
+			samples[i] = (short)(env * (8500 * Math.sin(frequency * i) + 4000 * Math.sin(2.65 * frequency * i)));
+		}
+		return samples;
+	}
+
+	private static final class SoundEffects implements Runnable {
+		private final short[][] samples = new short[NUM_SOUND_EFFECTS][];
+		private Thread worker;
+		private int pending = -1;
+		private float volume;
+
+		private short[] sample(int index) {
+			if (samples[index] == null)
+				samples[index] = soundSample(index);
+			return samples[index];
+		}
+
+		synchronized void load() {
+			for (int i = 0; i < samples.length; i++)
+				sample(i);
+		}
+
+		synchronized void unload() {
+			java.util.Arrays.fill(samples, null);
+			pending = -1;
+			worker = null;
+			notifyAll();
+		}
+
+		// Keep PCM setup and writes off the UI thread. Coalesce repeat events if
+		// the output is busy instead of playing a queue of stale clicks.
+		synchronized void play(int effect, float gain) {
+			pending = effect;
+			volume = gain;
+			if (worker == null) {
+				worker = new Thread(this, "AudioManager-effects");
+				worker.setDaemon(true);
+				worker.start();
+			} else {
+				notifyAll();
+			}
+		}
+
+		@Override public void run() {
+			AudioTrack track = null;
+			try {
+				while (true) {
+					short[] pcm;
+					float gain;
+					synchronized (this) {
+						if (worker == Thread.currentThread() && pending == -1)
+							wait(500);
+						if (worker != Thread.currentThread())
+							return;
+						if (pending == -1) {
+							worker = null;
+							return;
+						}
+						pcm = sample(pending);
+						gain = volume;
+						pending = -1;
+					}
+					if (track == null) {
+						track = new AudioTrack(STREAM_SYSTEM, EFFECT_RATE, AudioFormat.CHANNEL_OUT_MONO,
+								AudioFormat.ENCODING_PCM_16BIT, EFFECT_FRAMES * 2, AudioTrack.MODE_STATIC);
+						if (track.getState() == AudioTrack.STATE_UNINITIALIZED)
+							return;
+					} else {
+						track.stop();
+					}
+					track.setVolume(gain);
+					if (track.write(pcm, 0, pcm.length) == pcm.length)
+						track.play();
+				}
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+			} finally {
+				synchronized (this) {
+					if (worker == Thread.currentThread()) worker = null;
+				}
+				if (track != null) track.release();
+			}
+		}
+	}
+
+	private static final SoundEffects effects = new SoundEffects();
+
+	public void loadSoundEffects() {
+		effects.load();
+	}
+
+	public void unloadSoundEffects() {
+		effects.unload();
+	}
+
+	public void playSoundEffect(int effectType) {
+		if (effectType < 0 || effectType >= NUM_SOUND_EFFECTS)
+			return;
+		android.content.Context app = android.app.ActivityThread.currentApplication();
+		if (app != null && "1".equals(android.provider.Settings.System.getString(
+				app.getContentResolver(), "sound_effects_enabled")))
+			playSoundEffect(effectType, -1f);
+	}
+
 	public void playSoundEffect(int effectType, float volume) {
-		playSoundEffect(effectType);
+		if (effectType < 0 || effectType >= NUM_SOUND_EFFECTS || !(volume > 0 || volume == -1f)
+				|| mStreamMuted || currentRingerMode != RINGER_MODE_NORMAL)
+			return;
+		// The shared output already applies the system volume. -1 selects -3 dB.
+		effects.play(effectType, volume == -1f ? 0.707946f : Math.min(volume, 1f));
 	}
 
 	/* API 32 */
@@ -863,6 +1016,7 @@ public class AudioManager {
 
 	/* API 28 */
 	public int getStreamMinVolume(int streamType) {
+		if (!publicStream(streamType)) throw new IllegalArgumentException("Invalid stream type " + streamType);
 		return 0;
 	}
 
@@ -886,16 +1040,12 @@ public class AudioManager {
 	}
 
 	public void adjustSuggestedStreamVolume(int direction, int suggestedStreamType, int flags) {
-		adjustStreamVolume(suggestedStreamType, direction, flags);
+		adjustStreamVolume(suggestedStreamType == USE_DEFAULT_STREAM_TYPE ? STREAM_MUSIC : suggestedStreamType, direction, flags);
 	}
 
 	/* AOSP AudioManager.setWiredHeadsetOn(): deprecated, empty body */
 	@Deprecated
 	public void setWiredHeadsetOn(boolean on) {}
-
-	/* AOSP AudioManager.loadSoundEffects() -> AudioService.loadSoundEffects(); ATL plays no sound effects
-	 * (playSoundEffect()), so there is nothing to load, like unloadSoundEffects() */
-	public void loadSoundEffects() {}
 
 	/* AOSP AudioManager.isHapticPlaybackSupported() -> AudioSystem: whether the audio HAL has an output with
 	 * haptic channels. A desktop has none */
@@ -1176,30 +1326,119 @@ public class AudioManager {
 			app.sendBroadcast(intent);
 	}
 
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public int getEncodedSurroundMode() { return 0; }
+	// User preferences are independent of the PCM port's actual capabilities.
+	// Installs without WRITE_SETTINGS cannot change either global setting.
+	private static final String SURROUND_MODE = "encoded_surround_output";
+	private static final String SURROUND_FORMATS = "encoded_surround_output_enabled_formats";
+
+	private static android.content.ContentResolver surroundWriter() {
+		android.content.Context app = android.app.ActivityThread.currentApplication();
+		if (app == null || !android.provider.Settings.System.canWrite(app))
+			throw new SecurityException(android.Manifest.permission.WRITE_SETTINGS);
+		return app.getContentResolver();
+	}
+
+	public int getEncodedSurroundMode() {
+		android.content.Context app = android.app.ActivityThread.currentApplication();
+		if (app == null)
+			return ENCODED_SURROUND_OUTPUT_AUTO;
+		int mode = android.provider.Settings.Global.getInt(app.getContentResolver(), SURROUND_MODE,
+				ENCODED_SURROUND_OUTPUT_AUTO);
+		return mode >= ENCODED_SURROUND_OUTPUT_AUTO && mode <= ENCODED_SURROUND_OUTPUT_MANUAL
+				? mode : ENCODED_SURROUND_OUTPUT_UNKNOWN;
+	}
+
+	public boolean setEncodedSurroundMode(int mode) {
+		if (mode < ENCODED_SURROUND_OUTPUT_AUTO || mode > ENCODED_SURROUND_OUTPUT_MANUAL)
+			return false;
+		return android.provider.Settings.Global.putInt(surroundWriter(), SURROUND_MODE, mode);
+	}
+
+	private static boolean surroundEncoding(int format) {
+		switch (format) {
+			case AudioFormat.ENCODING_AC3:
+			case AudioFormat.ENCODING_E_AC3:
+			case AudioFormat.ENCODING_DTS:
+			case AudioFormat.ENCODING_DTS_HD:
+			case AudioFormat.ENCODING_AAC_LC:
+			case AudioFormat.ENCODING_DOLBY_TRUEHD:
+			case AudioFormat.ENCODING_AC4:
+			case AudioFormat.ENCODING_AC4_L4:
+			case AudioFormat.ENCODING_E_AC3_JOC:
+			case AudioFormat.ENCODING_DOLBY_MAT:
+			case AudioFormat.ENCODING_MPEGH_BL_L3:
+			case AudioFormat.ENCODING_MPEGH_BL_L4:
+			case AudioFormat.ENCODING_MPEGH_LC_L3:
+			case AudioFormat.ENCODING_MPEGH_LC_L4:
+			case AudioFormat.ENCODING_DTS_UHD_P1:
+			case AudioFormat.ENCODING_DRA:
+			case AudioFormat.ENCODING_DTS_HD_MA:
+			case AudioFormat.ENCODING_DTS_UHD_P2: return true;
+			default: return false;
+		}
+	}
+
+	static java.util.Set<Integer> surroundFormats(String value) {
+		java.util.Set<Integer> formats = new java.util.LinkedHashSet<>();
+		if (value != null && !value.isEmpty()) {
+			for (String item : value.split(",")) {
+				try {
+					int format = Integer.parseInt(item.trim());
+					if (surroundEncoding(format)) formats.add(format);
+				} catch (NumberFormatException ignored) {
+					// Keep valid entries when the preference was edited by hand.
+				}
+			}
+		}
+		return formats;
+	}
+
+	public boolean isSurroundFormatEnabled(int format) {
+		if (!surroundEncoding(format))
+			return false;
+		android.content.Context app = android.app.ActivityThread.currentApplication();
+		return app != null && surroundFormats(android.provider.Settings.Global.getString(
+				app.getContentResolver(), SURROUND_FORMATS)).contains(format);
+	}
+
+	public boolean setSurroundFormatEnabled(int format, boolean enabled) {
+		if (!surroundEncoding(format))
+			return false;
+		android.content.ContentResolver resolver = surroundWriter();
+		synchronized (AudioManager.class) {
+			java.util.Set<Integer> formats = surroundFormats(android.provider.Settings.Global.getString(
+					resolver, SURROUND_FORMATS));
+			if (enabled) formats.add(format);
+			else formats.remove(format);
+			return android.provider.Settings.Global.putString(resolver, SURROUND_FORMATS, android.text.TextUtils.join(",", formats));
+		}
+	}
+
     /* AOSP 16 API; no backing hardware/service in ATL */
     public int getRouting(int arg0) { return -1; }
     /* AOSP 16 API; no backing hardware/service in ATL */
     public boolean isCallScreeningModeSupported() { return false; }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public boolean isRampingRingerEnabled() { return false; }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public boolean isSurroundFormatEnabled(int arg0) { return false; }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public boolean registerRemoteController(android.media.RemoteController arg0) { return false; }
+	public boolean isRampingRingerEnabled() {
+		android.content.Context app = android.app.ActivityThread.currentApplication();
+		return app != null && android.provider.Settings.System.getInt(
+		    app.getContentResolver(), "apply_ramping_ringer", 0) != 0;
+	}
+	@Deprecated public boolean registerRemoteController(RemoteController controller) {
+		if (controller == null) return false;
+		controller.startListeningToSessions();
+		return true;
+	}
     /* AOSP 16 API; no backing hardware/service in ATL */
     public void setBluetoothA2dpOn(boolean arg0) {  }
     /* AOSP 16 API; no backing hardware/service in ATL */
-    public boolean setEncodedSurroundMode(int arg0) { return false; }
-    /* AOSP 16 API; no backing hardware/service in ATL */
     public void setRouting(int arg0, int arg1, int arg2) {  }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public void setStreamSolo(int arg0, boolean arg1) {  }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public boolean setSurroundFormatEnabled(int arg0, boolean arg1) { return false; }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public void unregisterRemoteController(android.media.RemoteController arg0) {  }
+	// Deprecated since API 23. Android keeps this diagnostic and leaves audio focus alone.
+	@Deprecated public void setStreamSolo(int streamType, boolean state) {
+		android.util.Log.w("AudioManager", "setStreamSolo has been deprecated. Do not use.");
+	}
+	@Deprecated public void unregisterRemoteController(RemoteController controller) {
+		if (controller != null) controller.stopListeningToSessions();
+	}
 
     /* AOSP 16 API; no backing hardware/service in ATL */
     public static interface OnPreferredMixerAttributesChangedListener {

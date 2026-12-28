@@ -48,6 +48,8 @@ import android.media.metrics.MediaMetricsManager;
 import android.media.quality.MediaQualityManager;
 import android.media.session.MediaSessionManager;
 import android.media.tv.TvInputManager;
+import android.media.tv.ad.TvAdManager;
+import android.media.tv.interactive.TvInteractiveAppManager;
 import android.net.ConnectivityManager;
 import android.net.nsd.NsdManager;
 import android.net.wifi.WifiManager;
@@ -447,7 +449,7 @@ public final class SystemServiceRegistry {
                 new CachedServiceFetcher<WallpaperManager>() {
             @Override
             public WallpaperManager createService(ContextImpl ctx) {
-                return new WallpaperManager();
+                return new WallpaperManager(ctx);
             }});
 
         registerService(Context.RESTRICTIONS_SERVICE, RestrictionsManager.class,
@@ -495,7 +497,21 @@ public final class SystemServiceRegistry {
                 new CachedServiceFetcher<TvInputManager>() {
             @Override
             public TvInputManager createService(ContextImpl ctx) {
-                return new TvInputManager();
+                return new TvInputManager(ctx);
+            }});
+
+        registerService(Context.TV_AD_SERVICE, TvAdManager.class,
+                new CachedServiceFetcher<TvAdManager>() {
+            @Override
+            public TvAdManager createService(ContextImpl ctx) {
+                return TvAdManager.forContext(ctx);
+            }});
+
+        registerService(Context.TV_INTERACTIVE_APP_SERVICE, TvInteractiveAppManager.class,
+                new CachedServiceFetcher<TvInteractiveAppManager>() {
+            @Override
+            public TvInteractiveAppManager createService(ContextImpl ctx) {
+                return TvInteractiveAppManager.forContext(ctx);
             }});
 
         registerService(Context.USAGE_STATS_SERVICE, UsageStatsManager.class,

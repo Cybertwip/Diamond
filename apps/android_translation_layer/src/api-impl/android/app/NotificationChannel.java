@@ -24,8 +24,7 @@ import java.util.Objects;
 /**
  * A representation of settings that apply to a collection of similarly themed notifications.
  *
- * The public API of AOSP (android-14) without Parcel/XML: ATL keeps the channels of the app in
- * NotificationManager and shows notifications on the desktop the same way for every channel.
+ * ATL keeps the channels of the app in NotificationManager.
  */
 public final class NotificationChannel implements android.os.Parcelable {
 	/**
@@ -48,6 +47,16 @@ public final class NotificationChannel implements android.os.Parcelable {
 	/** Bubbles are not allowed. */
 	public static final int ALLOW_BUBBLE_OFF = 0;
 
+	/** @hide Fields changed by the user, independent of app-supplied defaults. */
+	public static final int USER_LOCKED_PRIORITY = 0x01;
+	public static final int USER_LOCKED_VISIBILITY = 0x02;
+	public static final int USER_LOCKED_IMPORTANCE = 0x04;
+	public static final int USER_LOCKED_LIGHTS = 0x08;
+	public static final int USER_LOCKED_VIBRATION = 0x10;
+	public static final int USER_LOCKED_SOUND = 0x20;
+	public static final int USER_LOCKED_SHOW_BADGE = 0x80;
+	public static final int USER_LOCKED_ALLOW_BUBBLE = 0x100;
+
 	private static final int DEFAULT_VISIBILITY = -1000;  // NotificationManager.VISIBILITY_NO_OVERRIDE
 	private static final int DEFAULT_IMPORTANCE = -1000;  // NotificationManager.IMPORTANCE_UNSPECIFIED
 	private static final boolean DEFAULT_SHOW_BADGE = true;
@@ -56,6 +65,7 @@ public final class NotificationChannel implements android.os.Parcelable {
 	private String mName;
 	private String mDesc;
 	private int mImportance = DEFAULT_IMPORTANCE;
+	private int mUserLockedFields;
 	/* AOSP: the importance the app created the channel with (PreferencesHelper.createNotificationChannel()) */
 	private int mOriginalImportance = DEFAULT_IMPORTANCE;
 	private boolean mDemoted = false;
@@ -156,13 +166,23 @@ public final class NotificationChannel implements android.os.Parcelable {
 		this.mLightColor = argb;
 	}
 
-	/**
-	 * Sets whether notification posted to this channel should vibrate.
-	 */
-	/* AOSP NotificationChannel.hasUserSetSound(): (mUserLockedFields & USER_LOCKED_SOUND) != 0; the field is set by the
-	 * notification service when the user changes the sound, ATL has no such settings UI */
+	/** @hide */
+	public void lockFields(int fields) {
+		mUserLockedFields |= fields;
+	}
+
+	/** @hide */
+	public void unlockFields(int fields) {
+		mUserLockedFields &= ~fields;
+	}
+
+	/** @hide */
+	public int getUserLockedFields() {
+		return mUserLockedFields;
+	}
+
 	public boolean hasUserSetSound() {
-		return false;
+		return (mUserLockedFields & USER_LOCKED_SOUND) != 0;
 	}
 
 	public void enableVibration(boolean vibration) {
@@ -405,6 +425,7 @@ public final class NotificationChannel implements android.os.Parcelable {
 			return false;
 		NotificationChannel that = (NotificationChannel)o;
 		return getImportance() == that.getImportance() && mBypassDnd == that.mBypassDnd &&
+		    mUserLockedFields == that.mUserLockedFields &&
 		    getLockscreenVisibility() == that.getLockscreenVisibility() && mLights == that.mLights &&
 		    getLightColor() == that.getLightColor() && mVibrationEnabled == that.mVibrationEnabled &&
 		    mShowBadge == that.mShowBadge && mAllowBubbles == that.mAllowBubbles &&
@@ -420,7 +441,7 @@ public final class NotificationChannel implements android.os.Parcelable {
 		int result = Objects.hash(getId(), getName(), mDesc, getImportance(), mBypassDnd,
 		                          getLockscreenVisibility(), getSound(), mLights, getLightColor(),
 		                          mVibrationEnabled, mShowBadge, getGroup(), getAudioAttributes(),
-		                          mAllowBubbles, mParentId, mConversationId);
+		                          mAllowBubbles, mParentId, mConversationId, mUserLockedFields);
 		result = 31 * result + Arrays.hashCode(mVibration);
 		return result;
 	}
@@ -431,9 +452,8 @@ public final class NotificationChannel implements android.os.Parcelable {
 	}
 
 	/* AOSP NotificationChannel.writeToParcel()/NotificationChannel(Parcel)/CREATOR (Android 16). The AOSP
-	 * fields ATL does not keep (user locked fields, task shown, deleted, original importance, demoted,
-	 * deleted time, importance locked) are written with their AOSP defaults and skipped when read; ATL's
-	 * VibrationEffect is not Parcelable, so the effect is written as absent */
+	 * fields ATL does not keep (task shown, deleted,
+	 * deleted time, importance locked) are written with their AOSP defaults and skipped when read */
 	public int describeContents() {
 		return 0;
 	}
@@ -467,7 +487,7 @@ public final class NotificationChannel implements android.os.Parcelable {
 			dest.writeByte((byte)0);
 		}
 		dest.writeByte(mLights ? (byte)1 : (byte)0);
-		dest.writeInt(0 /* mUserLockedFields */);
+		dest.writeInt(mUserLockedFields);
 		dest.writeByte((byte)0 /* mUserVisibleTaskShown */);
 		dest.writeByte(mVibrationEnabled ? (byte)1 : (byte)0);
 		dest.writeByte(mShowBadge ? (byte)1 : (byte)0);
@@ -495,7 +515,7 @@ public final class NotificationChannel implements android.os.Parcelable {
 		dest.writeLong(-1 /* mDeletedTime: DEFAULT_DELETION_TIME_MS */);
 		dest.writeBoolean(false /* mImportanceLockedDefaultApp */);
 		dest.writeLongArray(mVibration);
-		dest.writeInt(0 /* mVibrationEffect */);
+		dest.writeTypedObject(mVibrationEffect, 0);
 	}
 
 	private NotificationChannel(android.os.Parcel in) {
@@ -524,7 +544,7 @@ public final class NotificationChannel implements android.os.Parcelable {
 			mSound = null;
 		}
 		mLights = in.readByte() != 0;
-		in.readInt(); // mUserLockedFields
+		mUserLockedFields = in.readInt();
 		in.readByte(); // mUserVisibleTaskShown
 		mVibrationEnabled = in.readByte() != 0;
 		mShowBadge = in.readByte() != 0;
@@ -546,7 +566,7 @@ public final class NotificationChannel implements android.os.Parcelable {
 		in.readLong(); // mDeletedTime
 		in.readBoolean(); // mImportanceLockedDefaultApp
 		mVibration = in.createLongArray();
-		in.readInt(); // mVibrationEffect: not Parcelable in ATL, always written as absent
+		mVibrationEffect = in.readTypedObject(android.os.VibrationEffect.CREATOR);
 	}
 
 	public static final android.os.Parcelable.Creator<NotificationChannel> CREATOR = new android.os.Parcelable.Creator<NotificationChannel>() {
@@ -587,20 +607,33 @@ public final class NotificationChannel implements android.os.Parcelable {
 		return mDemoted;
 	}
 
-	/* AOSP: (mUserLockedFields & USER_LOCKED_IMPORTANCE) != 0; ATL has no settings where the user changes it */
 	public boolean hasUserSetImportance() {
-		return false;
+		return (mUserLockedFields & USER_LOCKED_IMPORTANCE) != 0;
 	}
 
-	/** @hide AOSP copy(): the same settings in a new object (here through the parcel, which carries them all) */
+	/** @hide Local snapshots avoid a Parcel round trip per channel and listener. */
 	public NotificationChannel copy() {
-		android.os.Parcel parcel = android.os.Parcel.obtain();
-		try {
-			writeToParcel(parcel, 0);
-			parcel.setDataPosition(0);
-			return CREATOR.createFromParcel(parcel);
-		} finally {
-			parcel.recycle();
-		}
+		NotificationChannel copy = new NotificationChannel(mId, mName, mImportance);
+		copy.mDesc = mDesc;
+		copy.mOriginalImportance = mOriginalImportance;
+		copy.mUserLockedFields = mUserLockedFields;
+		copy.mDemoted = mDemoted;
+		copy.mBypassDnd = mBypassDnd;
+		copy.mLockscreenVisibility = mLockscreenVisibility;
+		copy.mSound = mSound;
+		copy.mLights = mLights;
+		copy.mLightColor = mLightColor;
+		copy.mVibration = mVibration == null ? null : mVibration.clone();
+		copy.mVibrationEnabled = mVibrationEnabled;
+		copy.mVibrationEffect = mVibrationEffect;
+		copy.mShowBadge = mShowBadge;
+		copy.mGroup = mGroup;
+		copy.mAudioAttributes = mAudioAttributes;
+		copy.mBlockableSystem = mBlockableSystem;
+		copy.mAllowBubbles = mAllowBubbles;
+		copy.mParentId = mParentId;
+		copy.mConversationId = mConversationId;
+		copy.mImportantConvo = mImportantConvo;
+		return copy;
 	}
 }

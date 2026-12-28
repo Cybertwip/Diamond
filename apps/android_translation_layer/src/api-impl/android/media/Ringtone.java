@@ -2,6 +2,9 @@ package android.media;
 
 import android.content.Context;
 import android.net.Uri;
+import android.database.Cursor;
+import android.provider.MediaStore;
+import com.android.internal.R;
 import java.io.IOException;
 
 /* AOSP media/java/android/media/Ringtone.java: the ringtone is played by a local MediaPlayer opened on the
@@ -65,13 +68,31 @@ public class Ringtone {
 	}
 
 	public String getTitle(Context context) {
-		return "FIXME: Ringtone.getTitle()";
+		if (mUri == null) return context.getString(R.string.ringtone_silent);
+		if (RingtoneManager.isDefault(mUri)) {
+			Uri actual = RingtoneManager.getActualDefaultRingtoneUri(context, RingtoneManager.getDefaultType(mUri));
+			String title = actual == null ? context.getString(R.string.ringtone_silent) : titleFor(context, actual);
+			return context.getString(R.string.ringtone_default_with_actual, title);
+		}
+		return titleFor(context, mUri);
+	}
+
+	private static String titleFor(Context context, Uri uri) {
+		if (MediaStore.AUTHORITY.equals(uri.getAuthority())) {
+			try (Cursor rows = context.getContentResolver().query(uri, new String[]{"_id", "title"}, null, null, null)) {
+				if (rows != null && rows.getCount() == 1 && rows.moveToFirst() && !rows.isNull(1))
+					return rows.getString(1);
+			} catch (SecurityException unavailable) {
+				// As with an unavailable media provider, fall back to the last path component.
+			}
+		}
+		String name = uri.getLastPathSegment();
+		return name != null ? name : context.getString(R.string.ringtone_unknown);
 	}
 
 	public void setUri(Uri uri) {
+		if (!java.util.Objects.equals(mUri, uri)) destroyLocalPlayer();
 		mUri = uri;
-		if (mUri == null)
-			destroyLocalPlayer();
 	}
 
 	public Uri getUri() {
@@ -83,9 +104,12 @@ public class Ringtone {
 		if (mUri == null)
 			return false;
 		destroyLocalPlayer();
-		mLocalPlayer = new MediaPlayer();
 		try {
-			mLocalPlayer.setDataSource(mContext, mUri);
+			Uri source = RingtoneManager.isDefault(mUri)
+			    ? RingtoneManager.getActualDefaultRingtoneUri(mContext, RingtoneManager.getDefaultType(mUri)) : mUri;
+			if (source == null || RingtoneManager.isDefault(source)) return false;
+			mLocalPlayer = new MediaPlayer();
+			mLocalPlayer.setDataSource(mContext, source);
 			mLocalPlayer.setAudioAttributes(mAudioAttributes);
 			mLocalPlayer.setLooping(mIsLooping);
 			mLocalPlayer.setVolume(mVolume, mVolume);
@@ -101,13 +125,10 @@ public class Ringtone {
 	/* AOSP play(): starts the local player if the stream volume is not 0; without one there is nothing
 	 * to play */
 	public void play() {
-		if (mLocalPlayer != null) {
-			AudioManager am = (AudioManager)mContext.getSystemService(Context.AUDIO_SERVICE);
-			if (am == null || am.getStreamVolume(AudioAttributes.toLegacyStreamType(mAudioAttributes)) != 0)
-				mLocalPlayer.start();
-		} else {
-			android.util.Log.w("Ringtone", "Neither local nor remote playback available");
-		}
+		if (mLocalPlayer == null && !createLocalMediaPlayer()) return;
+		AudioManager am = (AudioManager)mContext.getSystemService(Context.AUDIO_SERVICE);
+		if (am == null || am.getStreamVolume(AudioAttributes.toLegacyStreamType(mAudioAttributes)) != 0)
+			mLocalPlayer.start();
 	}
 
 	public void stop() {
@@ -123,14 +144,16 @@ public class Ringtone {
 
 	private void destroyLocalPlayer() {
 		if (mLocalPlayer != null) {
-			mLocalPlayer.setOnCompletionListener(null);
-			mLocalPlayer.reset();
-			mLocalPlayer.release();
+			MediaPlayer player = mLocalPlayer;
 			mLocalPlayer = null;
+			player.setOnCompletionListener(null);
+			player.release();
 		}
 	}
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    protected void finalize() {  }
+
+	@Override protected void finalize() {
+		destroyLocalPlayer();
+	}
     /* AOSP 16 API; no backing hardware/service in ATL */
     public boolean isHapticGeneratorEnabled() { return false; }
     /* AOSP 16 API; no backing hardware/service in ATL */

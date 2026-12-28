@@ -1,19 +1,21 @@
 package android.widget;
 
 import android.graphics.Point;
+import android.graphics.Rect;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.PixelCopy;
+import android.view.SurfaceView;
 import android.view.View;
 import java.util.Objects;
 
 /**
  * android-14 frameworks/base core/java/android/widget/Magnifier.java: parameters, Builder defaults
  * (core/res/res/values/dimens.xml default_magnifier_*) and argument checks as in AOSP.
- * Not ported: the magnifier window. AOSP draws a copy of the view's surface into its own
- * InternalPopupWindow (SurfaceControl + ThreadedRenderer), which ATL does not have; show() therefore
- * creates no window, and getPosition()/getSourcePosition() return null as AOSP does while no window
- * exists. Apps keep working, the magnifier is just not drawn.
+ * ATL uses PixelCopy and a non-interactive PopupWindow. SurfaceView content requires
+ * a readable backing surface, so copy failures dismiss the popup.
  */
 public final class Magnifier {
 
@@ -32,6 +34,12 @@ public final class Magnifier {
 	private final int mDefaultHorizontalSourceToMagnifierOffset;
 	private final int mDefaultVerticalSourceToMagnifierOffset;
 	private final boolean mClippingEnabled;
+	private final int mLeftContentBound, mTopContentBound, mRightContentBound, mBottomContentBound;
+	private PopupWindow mWindow;
+	private ImageView mImage;
+	private Point mPosition, mSourcePosition;
+	private float mSourceX, mSourceY, mCenterX, mCenterY;
+	private int mRequestId;
 
 	@Deprecated
 	public Magnifier(View view) {
@@ -62,6 +70,10 @@ public final class Magnifier {
 		mDefaultHorizontalSourceToMagnifierOffset = params.mHorizontalDefaultSourceToMagnifierOffset;
 		mDefaultVerticalSourceToMagnifierOffset = params.mVerticalDefaultSourceToMagnifierOffset;
 		mClippingEnabled = params.mClippingEnabled;
+		mLeftContentBound = params.mLeftContentBound;
+		mTopContentBound = params.mTopContentBound;
+		mRightContentBound = params.mRightContentBound;
+		mBottomContentBound = params.mBottomContentBound;
 	}
 
 	public void show(float sourceCenterX, float sourceCenterY) {
@@ -71,12 +83,93 @@ public final class Magnifier {
 	}
 
 	public void show(float sourceCenterX, float sourceCenterY, float magnifierCenterX, float magnifierCenterY) {
-		/* no InternalPopupWindow in ATL (see class comment) */
+		View root = mView.getRootView();
+		boolean surface = mView instanceof SurfaceView;
+		int width = surface ? mView.getWidth() : root.getWidth();
+		int height = surface ? mView.getHeight() : root.getHeight();
+		Rect visible = new Rect();
+		if (!mView.isAttachedToWindow() || !mView.getGlobalVisibleRect(visible)
+				|| mSourceWidth <= 0 || mSourceHeight <= 0 || width < mSourceWidth || height < mSourceHeight
+				|| (surface && !((SurfaceView)mView).getHolder().getSurface().isValid())) {
+			dismiss();
+			return;
+		}
+		int[] location = new int[2];
+		mView.getLocationInWindow(location);
+		if (surface)
+			visible.offset(-location[0], -location[1]);
+		int left = sourceStart(Math.round(sourceCenterX) + (surface ? 0 : location[0]), mSourceWidth, width,
+				mLeftContentBound == SOURCE_BOUND_MAX_VISIBLE ? visible.left : 0,
+				mRightContentBound == SOURCE_BOUND_MAX_VISIBLE ? visible.right : width);
+		int top = sourceStart(Math.round(sourceCenterY) + (surface ? 0 : location[1]), mSourceHeight, height,
+				mTopContentBound == SOURCE_BOUND_MAX_VISIBLE ? visible.top : 0,
+				mBottomContentBound == SOURCE_BOUND_MAX_VISIBLE ? visible.bottom : height);
+		Point position = new Point(location[0] + Math.round(magnifierCenterX) - mWindowWidth / 2,
+				location[1] + Math.round(magnifierCenterY) - mWindowHeight / 2);
+		if (mClippingEnabled) {
+			position.x = Math.max(0, Math.min(position.x, root.getWidth() - mWindowWidth));
+			position.y = Math.max(0, Math.min(position.y, root.getHeight() - mWindowHeight));
+		}
+		mSourceX = sourceCenterX;
+		mSourceY = sourceCenterY;
+		mCenterX = magnifierCenterX;
+		mCenterY = magnifierCenterY;
+		int requestId = ++mRequestId;
+		PixelCopy.Request.Builder copy = surface ? PixelCopy.Request.Builder.ofSurface((SurfaceView)mView)
+				: PixelCopy.Request.Builder.ofWindow(mView);
+		Rect source = new Rect(left, top, left + mSourceWidth, top + mSourceHeight);
+		PixelCopy.request(copy.setSourceRect(source).build(), Runnable::run, result -> {
+			if (requestId != mRequestId)
+				return;
+			if (result.getStatus() != PixelCopy.SUCCESS || !mView.isAttachedToWindow()) {
+				dismiss();
+				return;
+			}
+			if (mWindow == null) {
+				mImage = new ImageView(mView.getContext());
+				mImage.setScaleType(ImageView.ScaleType.FIT_XY);
+				mImage.setForeground(mOverlay);
+				mImage.setElevation(mWindowElevation);
+				mImage.setOutlineProvider(new RemoteViews.RemoteViewOutlineProvider(mWindowCornerRadius));
+				mImage.setClipToOutline(true);
+				mWindow = new PopupWindow(mImage, mWindowWidth, mWindowHeight, false);
+				mWindow.setTouchable(false);
+				mWindow.setTouchModal(false);
+				mWindow.setInputMethodMode(PopupWindow.INPUT_METHOD_NOT_NEEDED);
+				mWindow.setClippingEnabled(mClippingEnabled);
+				mWindow.setAnimationStyle(0);
+			}
+			mImage.setImageBitmap(result.getBitmap());
+			mSourcePosition = new Point(left, top);
+			mPosition = position;
+			if (mWindow.isShowing())
+				mWindow.update(position.x, position.y, -1, -1);
+			else
+				mWindow.showAtLocation(mView, Gravity.TOP | Gravity.LEFT, position.x, position.y);
+		});
 	}
 
-	public void dismiss() {}
+	// A visible region narrower than the requested crop can expand up to the surface edge.
+	static int sourceStart(int center, int size, int extent, int low, int high) {
+		low = Math.min(Math.max(0, low), extent - size);
+		high = Math.max(Math.min(extent, high), low + size);
+		return Math.max(low, Math.min(center - size / 2, high - size));
+	}
 
-	public void update() {}
+	public void dismiss() {
+		mRequestId++;
+		if (mWindow != null) {
+			mWindow.dismiss();
+			mWindow = null;
+			mImage = null;
+			mPosition = mSourcePosition = null;
+		}
+	}
+
+	public void update() {
+		if (mWindow != null)
+			show(mSourceX, mSourceY, mCenterX, mCenterY);
+	}
 
 	public int getWidth() {
 		return mWindowWidth;
@@ -131,12 +224,12 @@ public final class Magnifier {
 
 	/** AOSP: null while the magnifier has no window */
 	public Point getPosition() {
-		return null;
+		return mPosition == null ? null : new Point(mPosition);
 	}
 
 	/** AOSP: null while the magnifier has no window */
 	public Point getSourcePosition() {
-		return null;
+		return mSourcePosition == null ? null : new Point(mSourcePosition);
 	}
 
 	private static void checkArgumentPositive(float value, String message) {

@@ -272,15 +272,35 @@ public final class Debug {
 		}
 
 		private static int field(String line) {
-			if (line.startsWith("Pss:")) return OFFSET_PSS;
-			if (line.startsWith("Rss:")) return OFFSET_RSS;
-			if (line.startsWith("Private_Dirty:")) return OFFSET_PRIVATE_DIRTY;
-			if (line.startsWith("Private_Clean:")) return OFFSET_PRIVATE_CLEAN;
-			if (line.startsWith("Shared_Dirty:")) return OFFSET_SHARED_DIRTY;
-			if (line.startsWith("Shared_Clean:")) return OFFSET_SHARED_CLEAN;
-			if (line.startsWith("Swap:")) return OFFSET_SWAPPED_OUT;
-			if (line.startsWith("SwapPss:")) return OFFSET_SWAPPED_OUT_PSS;
+			if (line.isEmpty()) return -1;
+			switch (line.charAt(0)) {
+			case 'P':
+				if (line.startsWith("Pss:")) return OFFSET_PSS;
+				if (line.startsWith("Private_Dirty:")) return OFFSET_PRIVATE_DIRTY;
+				if (line.startsWith("Private_Clean:")) return OFFSET_PRIVATE_CLEAN;
+				break;
+			case 'R':
+				if (line.startsWith("Rss:")) return OFFSET_RSS;
+				break;
+			case 'S':
+				if (line.startsWith("Shared_Dirty:")) return OFFSET_SHARED_DIRTY;
+				if (line.startsWith("Shared_Clean:")) return OFFSET_SHARED_CLEAN;
+				if (line.startsWith("Swap:")) return OFFSET_SWAPPED_OUT;
+				if (line.startsWith("SwapPss:")) return OFFSET_SWAPPED_OUT_PSS;
+				break;
+			}
 			return -1;
+		}
+
+		// Skip address, permissions, offset, device and inode. Preserve spaces inside a pathname.
+		private static int headerKind(String line, int start) {
+			for (int column = 0; column < 5; column++) {
+				int end = line.indexOf(' ', start);
+				if (end < 0) return UNKNOWN_MAPPING;
+				start = end + 1;
+				while (start < line.length() && line.charAt(start) == ' ') start++;
+			}
+			return start >= line.length() ? UNKNOWN_MAPPING : mappingKind(line.substring(start));
 		}
 
 		private void addMapping(int kind, int[] stats, int[][] heaps) {
@@ -319,8 +339,7 @@ public final class Debug {
 					continue;
 				info.addMapping(kind, stats, heaps);
 				java.util.Arrays.fill(stats, 0);
-				String[] header = line.split(" +", 6);
-				kind = mappingKind(header.length == 6 ? header[5] : "");
+				kind = headerKind(line, dash);
 			}
 			info.addMapping(kind, stats, heaps);
 			info.dalvikPss = heaps[HEAP_DALVIK][OFFSET_PSS];

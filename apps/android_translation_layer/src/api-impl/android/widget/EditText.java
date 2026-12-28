@@ -61,11 +61,9 @@ public class EditText extends TextView {
 	 * factory (Notally: the factory hands out the note's body) so sees the typed text in its own buffer. */
 	private Editable mEditable;
 
-	/** AOSP TextView.onCheckIsTextEditor() for an EditText: it always has an Editor, with TYPE_CLASS_TEXT unless the
-	 * app sets another type; ATL cannot tell an explicit TYPE_NULL from "not set" (0), so only that case differs */
 	@Override
 	public boolean onCheckIsTextEditor() {
-		return true;
+		return super.onCheckIsTextEditor();
 	}
 
 	@Override
@@ -184,6 +182,7 @@ public class EditText extends TextView {
 		String previous = mPreviousText != null ? mPreviousText : "";
 		mPreviousText = text;
 		syncEditable(text);
+		updateAfterEdit();
 		Editable s = getText();
 		/* AOSP TextView.sendBeforeTextChanged(), sendOnTextChanged(), onTextChanged(), sendAfterTextChanged(): the
 		 * GtkText has changed already, so the "before" call gets the text from before with the new length */
@@ -315,10 +314,10 @@ public class EditText extends TextView {
 	}
 	private native void native_setPassword(long widget, boolean password);
 
-	/* the GtkText has no room for compound drawables: they are kept (getCompoundDrawablesRelative() is how
-	 * TextInputLayout finds its icons) but not drawn */
 	@Override
-	protected void updateNativeCompoundDrawables() {}
+	protected void updateNativeCompoundDrawables() {
+		updateCompoundOverlay();
+	}
 
 	@Override
 	public void setHint(CharSequence s) {
@@ -425,7 +424,7 @@ public class EditText extends TextView {
 	 * AOSP's Editable.replace() it is an edit of the text (the GtkText's, with its filters and the change
 	 * reported to the TextWatchers as typing is), not a new text */
 	@Override
-	void replaceText_internal(int min, int max, CharSequence newText) {
+	protected void replaceText_internal(int min, int max, CharSequence newText) {
 		String s = nativeText();
 		int gtkStart = s.codePointCount(0, min), gtkEnd = s.codePointCount(0, max);
 		String gtkText = newText.toString();

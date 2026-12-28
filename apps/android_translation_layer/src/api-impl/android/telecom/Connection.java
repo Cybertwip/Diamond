@@ -94,10 +94,7 @@ import java.util.concurrent.Executor;
  * make use of extra information provided via the {@link Call#putExtras(Bundle)} and
  * {@link Call#removeExtras(String...)} methods.
  * <p>
- * ATL: this is AOSP's class (telecomm/framework/java/android/telecom/Connection.java, android-16.0.0_r4). ATL has
- * no Telecom service, so no Listener is ever added by a ConnectionService adapter; the state handling and the
- * listener fan-out are AOSP's and the Connection works as a plain call-state holder. VideoProvider has no
- * binder side (see there).
+ * ATL routes self-managed calls through a same-package ConnectionService.
  */
 public abstract class Connection extends Conferenceable {
 
@@ -3222,10 +3219,7 @@ public abstract class Connection extends Conferenceable {
 	 * Provides methods to handle video calls: a ConnectionService subclasses this and hands it to
 	 * {@link Connection#setVideoProvider(VideoProvider)}.
 	 *
-	 * ATL: AOSP's VideoProvider (telecomm/framework/java/android/telecom/Connection.java) reaches the
-	 * InCallService through IVideoProvider/IVideoCallback binders. ATL has no Telecom and therefore no
-	 * registered video callback: AOSP's "mVideoCallbacks" stays empty, so the receive/change methods
-	 * deliver to nobody, and the Handler/Binder request path is never entered.
+	 * ATL forwards video commands to the provider looper and events to the in-call client's handler.
 	 */
 	public static abstract class VideoProvider {
 		public static final int SESSION_EVENT_RX_PAUSE = 1;
@@ -3251,9 +3245,14 @@ public abstract class Connection extends Conferenceable {
 		private static final String SESSION_EVENT_CAMERA_PERMISSION_ERROR_STR = "CAMERA_PERMISSION_ERROR";
 		private static final String SESSION_EVENT_UNKNOWN_STR = "UNKNOWN";
 
-		public VideoProvider() {}
+		final android.os.Handler handler;
+		final Set<InCallService.LocalVideoCall> clients = new java.util.concurrent.CopyOnWriteArraySet<>();
 
-		public VideoProvider(android.os.Looper looper) {}
+		public VideoProvider() { this(android.os.Looper.getMainLooper()); }
+
+		public VideoProvider(android.os.Looper looper) {
+			handler = new android.os.Handler(looper);
+		}
 
 		public abstract void onSetCamera(String cameraId);
 
@@ -3278,22 +3277,39 @@ public abstract class Connection extends Conferenceable {
 
 		public abstract void onSetPauseImage(Uri uri);
 
-		public void receiveSessionModifyRequest(VideoProfile videoProfile) {}
+		public void receiveSessionModifyRequest(VideoProfile videoProfile) {
+			for (InCallService.LocalVideoCall client : clients) client.received(cb -> cb.onSessionModifyRequestReceived(videoProfile));
+		}
 
 		public void receiveSessionModifyResponse(int status, VideoProfile requestedProfile,
-				VideoProfile responseProfile) {}
+				VideoProfile responseProfile) {
+			for (InCallService.LocalVideoCall client : clients) client.received(cb -> cb.onSessionModifyResponseReceived(status, requestedProfile, responseProfile));
+		}
 
-		public void handleCallSessionEvent(int event) {}
+		public void handleCallSessionEvent(int event) {
+			for (InCallService.LocalVideoCall client : clients) client.received(cb -> cb.onCallSessionEvent(event));
+		}
 
-		public void changePeerDimensions(int width, int height) {}
+		public void changePeerDimensions(int width, int height) {
+			for (InCallService.LocalVideoCall client : clients) client.received(cb -> cb.onPeerDimensionsChanged(width, height));
+		}
 
-		public void setCallDataUsage(long dataUsage) {}
+		public void setCallDataUsage(long dataUsage) {
+			for (InCallService.LocalVideoCall client : clients) client.received(cb -> cb.onCallDataUsageChanged(dataUsage));
+		}
 
 		public void changeCallDataUsage(long dataUsage) {
 			setCallDataUsage(dataUsage);
 		}
 
-		public void changeVideoQuality(int videoQuality) {}
+		public void changeVideoQuality(int videoQuality) {
+			for (InCallService.LocalVideoCall client : clients) client.received(cb -> cb.onVideoQualityChanged(videoQuality));
+		}
+
+		public void changeCameraCapabilities(VideoProfile.CameraCapabilities capabilities) {
+			for (InCallService.LocalVideoCall client : clients)
+				client.received(cb -> cb.onCameraCapabilitiesChanged(capabilities));
+		}
 
 		public static String sessionEventToString(int event) {
 			switch (event) {

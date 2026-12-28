@@ -23,6 +23,7 @@ import android.net.Uri;
 import android.os.BadParcelableException;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.ParcelFileDescriptor;
 import android.os.UserHandle;
 
 
@@ -41,9 +42,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
 /**
  * Represents an ongoing phone call that the in-call app should present to the user.
  * <p>
- * ATL: AOSP's class (telecomm/framework/java/android/telecom/Call.java, android-16.0.0_r4) without the Phone/InCallAdapter
- * side. ATL has no Telecom service, so no InCallService is ever handed a Call; the requests that AOSP forwards to the
- * InCallAdapter are not sent anywhere (nothing could answer them), the state and callback handling is AOSP's.
+ * ATL uses the owning app's ConnectionService for local self-managed calls. Only
+ * events from the provider change the call state.
  */
 public final class Call {
 	private static final String LOG_TAG = "TelecomCall";
@@ -1376,6 +1376,8 @@ public final class Call {
 		 */
 		public void onDetailsChanged(Call call, Details details) {}
 
+		public void onVideoCallChanged(Call call, InCallService.VideoCall videoCall) {}
+
 		/**
 		 * Invoked when the text messages that can be used as responses to the incoming
 		 * {@code Call} are loaded from the relevant database.
@@ -1546,6 +1548,7 @@ public final class Call {
 		private InputStreamReader mReceiveStream;
 		private OutputStreamWriter mTransmitStream;
 		private int mRttMode;
+		private Call owner;
 		private final String mTelecomCallId;
 		private char[] mReadBuffer = new char[READ_BUFFER_SIZE];
 
@@ -1576,6 +1579,9 @@ public final class Call {
 		 * {@link #RTT_MODE_VCO}, or {@link #RTT_MODE_HCO}.
 		 */
 		public void setRttMode(@RttAudioMode int mode) {
+			if (mode < RTT_MODE_FULL || mode > RTT_MODE_VCO || mode == mRttMode) return;
+			mRttMode = mode;
+			if (owner != null) owner.fireOnRttModeChanged(mode);
 		}
 
 		/**
@@ -1653,7 +1659,7 @@ public final class Call {
 		}
 	}
 	private final String mTelecomCallId;
-	private final List<String> mChildrenIds = new ArrayList<>();
+	private Call parent;
 	private final List<Call> mChildren = new ArrayList<>();
 	private final List<Call> mUnmodifiableChildren = Collections.unmodifiableList(mChildren);
 	private final List<CallbackRecord<Callback>> mCallbackRecords = new CopyOnWriteArrayList<>();
@@ -1661,16 +1667,11 @@ public final class Call {
 	private final List<Call> mUnmodifiableConferenceableCalls =
 			Collections.unmodifiableList(mConferenceableCalls);
 
-	private boolean mChildrenCached;
-	private String mParentId = null;
-	private String mActiveGenericConferenceChild = null;
-	private int mState;
+	private volatile int mState;
 	private List<String> mCannedTextResponses = null;
-	private String mCallingPackage;
-	private int mTargetSdkVersion;
 	private String mRemainingPostDialSequence;
 	private RttCall mRttCall;
-	private Details mDetails;
+	private volatile Details mDetails;
 	private Bundle mExtras;
 	private int mAudioProcessingUseCase;
 
@@ -1689,6 +1690,9 @@ public final class Call {
 	 * @param videoState The video state in which to answer the call.
 	 */
 	public void answer(int videoState) {
+		if (!live()) return;
+		if (connection != null) connection.onAnswer(videoState);
+		else conference.onAnswer(videoState);
 	}
 
 	/**
@@ -1697,6 +1701,7 @@ public final class Call {
 	 * @param address The address to which the call will be deflected.
 	 */
 	public void deflect(Uri address) {
+		if (live() && connection != null) connection.onDeflect(address);
 	}
 
 	/**
@@ -1706,6 +1711,10 @@ public final class Call {
 	 * @param textMessage An optional text message with which to respond.
 	 */
 	public void reject(boolean rejectWithMessage, String textMessage) {
+		if (!live()) return;
+		if (conference != null) conference.onReject();
+		else if (rejectWithMessage && textMessage != null) connection.onReject(textMessage);
+		else connection.onReject();
 	}
 
 	/**
@@ -1715,6 +1724,9 @@ public final class Call {
 	 * @param rejectReason the reason the call is being rejected.
 	 */
 	public void reject(@RejectReason int rejectReason) {
+		if (!live()) return;
+		if (conference != null) conference.onReject();
+		else connection.onReject(rejectReason);
 	}
 
 	/**
@@ -1727,6 +1739,7 @@ public final class Call {
 	 * @hide
 	 */
 	public void transfer(@NonNull Uri targetNumber, boolean isConfirmationRequired) {
+		if (live() && connection != null) connection.onTransfer(targetNumber, isConfirmationRequired);
 	}
 
 	/**
@@ -1737,24 +1750,36 @@ public final class Call {
 	 * @hide
 	 */
 	public void transfer(@NonNull android.telecom.Call toCall) {
+		if (live() && connection != null && toCall != this && toCall.live()
+				&& toCall.service == service && toCall.connection != null)
+			connection.onTransfer(toCall.connection);
 	}
 
 	/**
 	 * Instructs this {@code Call} to disconnect.
 	 */
 	public void disconnect() {
+		if (!live()) return;
+		if (connection != null) connection.onDisconnect();
+		else conference.onDisconnect();
 	}
 
 	/**
 	 * Instructs this {@code Call} to go on hold.
 	 */
 	public void hold() {
+		if (!live()) return;
+		if (connection != null) connection.onHold();
+		else conference.onHold();
 	}
 
 	/**
 	 * Instructs this {@link #STATE_HOLDING} call to release from hold.
 	 */
 	public void unhold() {
+		if (!live()) return;
+		if (connection != null) connection.onUnhold();
+		else conference.onUnhold();
 	}
 
 	/**
@@ -1858,6 +1883,9 @@ public final class Call {
 	 *         value must be one of {@code '0'} through {@code '9'}, {@code '*'} or {@code '#'}.
 	 */
 	public void playDtmfTone(char digit) {
+		if (!live()) return;
+		if (connection != null) connection.onPlayDtmfTone(digit);
+		else conference.onPlayDtmfTone(digit);
 	}
 
 	/**
@@ -1868,6 +1896,9 @@ public final class Call {
 	 * currently playing, this method will do nothing.
 	 */
 	public void stopDtmfTone() {
+		if (!live()) return;
+		if (connection != null) connection.onStopDtmfTone();
+		else conference.onStopDtmfTone();
 	}
 
 	/**
@@ -1889,6 +1920,7 @@ public final class Call {
 	 * @param proceed Whether or not to continue with the post-dial sequence.
 	 */
 	public void postDialContinue(boolean proceed) {
+		if (live() && connection != null) connection.onPostDialContinue(proceed);
 	}
 
 	/**
@@ -1905,8 +1937,13 @@ public final class Call {
 	 * @param callToConferenceWith The other call with which to conference.
 	 */
 	public void conference(Call callToConferenceWith) {
-		if (callToConferenceWith != null) {
-		}
+		Call other = callToConferenceWith;
+		if (!live() || other == null || other == this || !other.live() || other.service != service) return;
+		if (conference != null) {
+			if (other.conference != null) conference.onMerge(other.conference);
+			else conference.onMerge(other.connection);
+		} else if (other.conference != null) other.conference.onMerge(connection);
+		else service.onConference(connection, other.connection);
 	}
 
 	/**
@@ -1914,18 +1951,22 @@ public final class Call {
 	 * connected.
 	 */
 	public void splitFromConference() {
+		if (live() && connection != null && connection.getConference() != null)
+			connection.getConference().onSeparate(connection);
 	}
 
 	/**
 	 * Merges the calls within this conference. See {@link Details#CAPABILITY_MERGE_CONFERENCE}.
 	 */
 	public void mergeConference() {
+		if (live() && conference != null) conference.onMerge();
 	}
 
 	/**
 	 * Swaps the calls within this conference. See {@link Details#CAPABILITY_SWAP_CONFERENCE}.
 	 */
 	public void swapConference() {
+		if (live() && conference != null) conference.onSwap();
 	}
 
 	/**
@@ -1935,6 +1976,10 @@ public final class Call {
 	 * @param participants participants to be pulled to existing call.
 	 */
 	public void addConferenceParticipants(@NonNull List<Uri> participants) {
+		if (!live()) return;
+		List<Uri> copy = new ArrayList<>(participants);
+		if (conference != null) conference.onAddConferenceParticipants(copy);
+		else connection.onAddConferenceParticipants(copy);
 	}
 
 	/**
@@ -1949,11 +1994,8 @@ public final class Call {
 	 * in its manifest.
 	 */
 	public void pullExternalCall() {
-		// If this isn't an external call, ignore the request.
-		if (!mDetails.hasProperty(Details.PROPERTY_IS_EXTERNAL_CALL)) {
-			return;
-		}
-
+		if (live() && connection != null && mDetails.hasProperty(Details.PROPERTY_IS_EXTERNAL_CALL))
+			connection.onPullExternalCall();
 	}
 
 	/**
@@ -1991,6 +2033,7 @@ public final class Call {
 	 * @param extras Bundle containing extra information associated with the event.
 	 */
 	public void sendCallEvent(String event, Bundle extras) {
+		if (live() && connection != null) connection.onCallEvent(event, extras == null ? null : new Bundle(extras));
 	}
 
 	/**
@@ -1999,6 +2042,7 @@ public final class Call {
 	 * {@link Callback#onRttStatusChanged(Call, boolean, RttCall)} callback.
 	 */
 	public void sendRttRequest() {
+		if (live() && connection != null && mRttCall == null && pendingRtt == null) startRtt(false);
 	}
 
 	/**
@@ -2009,6 +2053,10 @@ public final class Call {
 	 * @param accept {@code true} if the RTT request should be accepted, {@code false} otherwise.
 	 */
 	public void respondToRttRequest(int id, boolean accept) {
+		if (!live() || connection == null || !waitingForRtt || id != rttRequestId) return;
+		waitingForRtt = false;
+		if (accept) startRtt(true);
+		else connection.handleRttUpgradeResponse(null);
 	}
 
 	/**
@@ -2075,6 +2123,10 @@ public final class Call {
 	 */
 	public void handoverTo(PhoneAccountHandle toHandle, int videoState,
 			Bundle extras) {
+		// Local providers cannot transfer audio ownership across apps or to the modem.
+		if (live()) for (CallbackRecord<Callback> record : mCallbackRecords)
+			record.getHandler().post(() -> record.getCallback().onHandoverFailed(this,
+					Callback.HANDOVER_FAILURE_NOT_SUPPORTED));
 	}
 
 	/**
@@ -2082,6 +2134,8 @@ public final class Call {
 	 * the {@link Callback#onRttStatusChanged(Call, boolean, RttCall)} callback.
 	 */
 	public void stopRtt() {
+		if (live() && connection != null && (mRttCall != null || pendingRtt != null))
+			connection.onStopRtt();
 	}
 
 	/**
@@ -2110,6 +2164,7 @@ public final class Call {
 			mExtras = new Bundle();
 		}
 		mExtras.putAll(extras);
+		applyExtras(null);
 	}
 
 	/**
@@ -2124,6 +2179,7 @@ public final class Call {
 			mExtras = new Bundle();
 		}
 		mExtras.putBoolean(key, value);
+		applyExtras(null);
 	}
 
 	/**
@@ -2138,6 +2194,7 @@ public final class Call {
 			mExtras = new Bundle();
 		}
 		mExtras.putInt(key, value);
+		applyExtras(null);
 	}
 
 	/**
@@ -2152,6 +2209,7 @@ public final class Call {
 			mExtras = new Bundle();
 		}
 		mExtras.putString(key, value);
+		applyExtras(null);
 	}
 
 	/**
@@ -2164,9 +2222,8 @@ public final class Call {
 			for (String key : keys) {
 				mExtras.remove(key);
 			}
-			if (mExtras.size() == 0) {
-				mExtras = null;
-			}
+			if (mExtras.size() == 0) mExtras = null;
+			applyExtras(keys);
 		}
 	}
 
@@ -2186,10 +2243,7 @@ public final class Call {
 	 * child of any conference {@code Call}s.
 	 */
 	public Call getParent() {
-		if (mParentId != null) {
-			return null;
-		}
-		return null;
+		return parent;
 	}
 
 	/**
@@ -2199,21 +2253,6 @@ public final class Call {
 	 * {@code List} otherwise.
 	 */
 	public List<Call> getChildren() {
-		if (!mChildrenCached) {
-			mChildrenCached = true;
-			mChildren.clear();
-
-			for(String id : mChildrenIds) {
-				Call call = null;
-				if (call == null) {
-					// At least one child was still not found, so do not save true for "cached"
-					mChildrenCached = false;
-				} else {
-					mChildren.add(call);
-				}
-			}
-		}
-
 		return mUnmodifiableChildren;
 	}
 
@@ -2256,10 +2295,7 @@ public final class Call {
 	 * @return The active child call.
 	 */
 	public @Nullable Call getGenericConferenceActiveChildCall() {
-		if (mActiveGenericConferenceChild != null) {
-			return null;
-		}
-		return null;
+		return conference == null || !live() ? null : telecom.find(conference.getPrimaryConnection());
 	}
 
 	/**
@@ -2472,43 +2508,26 @@ public final class Call {
 		}
 	}
 
-	private void fireCallDestroyed() {
-		/**
-		 * To preserve the ordering of the Call's onCallDestroyed callback and Phone's
-		 * onCallRemoved callback, we remove this call from the Phone's record
-		 * only once all of the registered onCallDestroyed callbacks are executed.
-		 * All the callbacks get removed from our records as a part of this operation
-		 * since onCallDestroyed is the final callback.
-		 */
-		final Call call = this;
-		if (mCallbackRecords.isEmpty()) {
-			// No callbacks registered, remove the call from Phone's record.
+	private void fireCallDestroyed(Runnable onRemoved) {
+		// onCallRemoved follows the final onCallDestroyed callback, even when
+		// several handlers consume the same call or a handler has quit.
+		List<CallbackRecord<Callback>> records = new ArrayList<>(mCallbackRecords);
+		mCallbackRecords.clear();
+		if (records.isEmpty()) {
+			onRemoved.run();
+			return;
 		}
-		for (final CallbackRecord<Callback> record : mCallbackRecords) {
-			final Callback callback = record.getCallback();
-			record.getHandler().post(new Runnable() {
-				@Override
-				public void run() {
-					boolean isFinalRemoval = false;
-					RuntimeException toThrow = null;
-					try {
-						callback.onCallDestroyed(call);
-					} catch (RuntimeException e) {
-							toThrow = e;
-					}
-					synchronized(Call.this) {
-						mCallbackRecords.remove(record);
-						if (mCallbackRecords.isEmpty()) {
-							isFinalRemoval = true;
-						}
-					}
-					if (isFinalRemoval) {
-					}
-					if (toThrow != null) {
-						throw toThrow;
-					}
+		java.util.concurrent.atomic.AtomicInteger remaining =
+				new java.util.concurrent.atomic.AtomicInteger(records.size());
+		for (CallbackRecord<Callback> record : records) {
+			boolean posted = record.getHandler().post(() -> {
+				try {
+					record.getCallback().onCallDestroyed(this);
+				} finally {
+					if (remaining.decrementAndGet() == 0) onRemoved.run();
 				}
 			});
+			if (!posted && remaining.decrementAndGet() == 0) onRemoved.run();
 		}
 	}
 
@@ -2632,13 +2651,250 @@ public final class Call {
 		return true;
 	}
 
-	/* ATL: AOSP's Call(Phone, String, InCallAdapter, ...) without the Phone/InCallAdapter side; ATL has no Telecom
-	 * service, so no InCallService ever receives a Call and nothing in ATL constructs one. */
-	Call(String telecomCallId, String callingPackage, int targetSdkVersion) {
-		mTelecomCallId = telecomCallId;
-		mState = STATE_NEW;
-		mCallingPackage = callingPackage;
-		mTargetSdkVersion = targetSdkVersion;
+	private final LocalTelecom telecom;
+	private final ConnectionService service;
+	private final Connection connection;
+	private final Conference conference;
+	private final long created = System.currentTimeMillis();
+	private volatile boolean detached;
+	private InCallService.LocalVideoCall videoCall;
+	private int rttRequestId;
+	private boolean waitingForRtt;
+	private RttCall pendingRtt;
+	private ParcelFileDescriptor[] toProvider, fromProvider;
+
+	Call(LocalTelecom telecom, ConnectionService service, Conferenceable endpoint) {
+		this.telecom = telecom;
+		this.service = service;
+		connection = endpoint instanceof Connection ? (Connection) endpoint : null;
+		conference = endpoint instanceof Conference ? (Conference) endpoint : null;
+		mTelecomCallId = connection != null ? connection.getTelecomCallId() : conference.getTelecomCallId();
 		mAudioProcessingUseCase = AUDIO_PROCESSING_USE_CASE_UNKNOWN;
+		if (connection != null) connection.addConnectionListener(listener);
+		else conference.addListener(groupListener);
+		refresh();
 	}
+
+	public InCallService.VideoCall getVideoCall() { return videoCall; }
+
+	private boolean live() { return !detached && mState != STATE_DISCONNECTED; }
+
+	private void applyExtras(List<String> removed) {
+		if (!live()) return;
+		Bundle existing = connection == null ? conference.getExtras() : connection.getExtras();
+		Bundle extras = existing == null ? new Bundle() : new Bundle(existing);
+		if (removed != null) for (String key : removed) extras.remove(key);
+		if (mExtras != null) extras.putAll(mExtras);
+		if (connection != null) connection.handleExtrasChanged(extras);
+		else conference.handleExtrasChanged(extras);
+		refresh();
+	}
+
+	private static int state(int code) {
+		switch (code) {
+			case Connection.STATE_INITIALIZING: return STATE_CONNECTING;
+			case Connection.STATE_DIALING: return STATE_DIALING;
+			case Connection.STATE_RINGING: return STATE_RINGING;
+			case Connection.STATE_ACTIVE: return STATE_ACTIVE;
+			case Connection.STATE_HOLDING: return STATE_HOLDING;
+			case Connection.STATE_DISCONNECTED: return STATE_DISCONNECTED;
+			case Connection.STATE_PULLING_CALL: return STATE_PULLING_CALL;
+			case Connection.STATE_AUDIO_PROCESSING: return STATE_AUDIO_PROCESSING;
+			case Connection.STATE_SIMULATED_RINGING: return STATE_SIMULATED_RINGING;
+			default: return STATE_NEW;
+		}
+	}
+
+	private int properties(int flags) {
+		int result = Details.PROPERTY_SELF_MANAGED;
+		if (conference != null) result |= Details.PROPERTY_CONFERENCE;
+		if (connection != null && connection.getAudioModeIsVoip()) result |= Details.PROPERTY_VOIP_AUDIO_MODE;
+		if (mRttCall != null) result |= Details.PROPERTY_RTT;
+		if ((flags & Connection.PROPERTY_GENERIC_CONFERENCE) != 0) result |= Details.PROPERTY_GENERIC_CONFERENCE;
+		if ((flags & Connection.PROPERTY_WIFI) != 0) result |= Details.PROPERTY_WIFI;
+		if ((flags & Connection.PROPERTY_HIGH_DEF_AUDIO) != 0) result |= Details.PROPERTY_HIGH_DEF_AUDIO;
+		if ((flags & Connection.PROPERTY_IS_EXTERNAL_CALL) != 0) result |= Details.PROPERTY_IS_EXTERNAL_CALL;
+		if ((flags & Connection.PROPERTY_IS_ADHOC_CONFERENCE) != 0) result |= Details.PROPERTY_IS_ADHOC_CONFERENCE;
+		if ((flags & Connection.PROPERTY_REMOTELY_HOSTED) != 0) result |= Details.PROPERTY_REMOTELY_HOSTED;
+		return result;
+	}
+
+	private void refresh() {
+		boolean group = conference != null;
+		int next = detached ? STATE_DISCONNECTED : state(group ? conference.getState() : connection.getState());
+		PhoneAccountHandle account = group ? conference.getPhoneAccountHandle() : connection.getPhoneAccountHandle();
+		Bundle extras = group ? conference.getExtras() : connection.getExtras();
+		int flags = group ? conference.getConnectionCapabilities() : connection.getConnectionCapabilities();
+		// Connection has one additional capability bit at 0x00200000 compared with Call.Details.
+		int capabilities = (flags & 0x001c3fef) | ((flags & 0x3fc00000) >>> 1);
+		Details details = new Details(next, mTelecomCallId,
+				group ? conference.getAddress() : connection.getAddress(),
+				group ? conference.getAddressPresentation() : connection.getAddressPresentation(),
+				group ? conference.getCallerDisplayName() : connection.getCallerDisplayName(),
+				group ? conference.getCallerDisplayNamePresentation() : connection.getCallerDisplayNamePresentation(),
+				account, capabilities, properties(group ? conference.getConnectionProperties() : connection.getConnectionProperties()),
+				group ? conference.getDisconnectCause() : connection.getDisconnectCause(),
+				group ? conference.getConnectionTime() : connection.getConnectTimeMillis(), null,
+				group ? conference.getVideoState() : connection.getVideoState(),
+				group ? conference.getStatusHints() : connection.getStatusHints(),
+				extras == null ? null : new Bundle(extras), null, created, null,
+				group ? conference.getCallDirection() : connection.getCallDirection(),
+				group ? Connection.VERIFICATION_STATUS_NOT_VERIFIED : connection.getCallerNumberVerificationStatus(),
+				null, account == null ? null : account.getUserHandle());
+		int old = mState;
+		boolean changed = !details.equals(mDetails);
+		mState = next;
+		mDetails = details;
+		Connection.VideoProvider provider = !live() ? null :
+				(group ? conference.getVideoProvider() : connection.getVideoProvider());
+		if (provider != (videoCall == null ? null : videoCall.provider)) {
+			if (videoCall != null) videoCall.destroy();
+			InCallService.LocalVideoCall current = provider == null ? null : new InCallService.LocalVideoCall(this, provider);
+			videoCall = current;
+			for (CallbackRecord<Callback> record : mCallbackRecords)
+				record.getHandler().post(() -> record.getCallback().onVideoCallChanged(this, current));
+		}
+		if (old != next) fireStateChanged(next);
+		if (changed) fireDetailsChanged(details);
+	}
+
+	void refreshRelations() {
+		Call current = connection == null ? null : telecom.find(connection.getConference());
+		if (current != parent) {
+			parent = current;
+			fireParentChanged(parent);
+		}
+		List<Call> children = new ArrayList<>();
+		if (conference != null) for (Connection c : conference.getConnections()) {
+			Call child = telecom.find(c);
+			if (child != null) children.add(child);
+		}
+		if (!children.equals(mChildren)) {
+			mChildren.clear();
+			mChildren.addAll(children);
+			fireChildrenChanged(Collections.unmodifiableList(children));
+		}
+		List<Call> candidates = new ArrayList<>();
+		for (Conferenceable endpoint : conference != null ? conference.getConferenceables() : connection.getConferenceables()) {
+			Call candidate = telecom.find(endpoint);
+			if (candidate != null && candidate != this) candidates.add(candidate);
+		}
+		if (!candidates.equals(mConferenceableCalls)) {
+			mConferenceableCalls.clear();
+			mConferenceableCalls.addAll(candidates);
+			fireConferenceableCallsChanged();
+		}
+	}
+
+	void detach(Runnable onRemoved) {
+		if (detached) return;
+		detached = true;
+		if (connection != null) connection.removeConnectionListener(listener);
+		else conference.removeListener(groupListener);
+		closeRtt();
+		parent = null;
+		mChildren.clear();
+		mConferenceableCalls.clear();
+		refresh();
+		fireCallDestroyed(onRemoved);
+	}
+
+	private void startRtt(boolean reply) {
+		try {
+			toProvider = ParcelFileDescriptor.createPipe();
+			fromProvider = ParcelFileDescriptor.createPipe();
+			pendingRtt = new RttCall(mTelecomCallId,
+					new InputStreamReader(new ParcelFileDescriptor.AutoCloseInputStream(fromProvider[0])),
+					new OutputStreamWriter(new ParcelFileDescriptor.AutoCloseOutputStream(toProvider[1])),
+					RttCall.RTT_MODE_FULL);
+			Connection.RttTextStream stream = new Connection.RttTextStream(fromProvider[1], toProvider[0]);
+			if (reply) connection.handleRttUpgradeResponse(stream);
+			else connection.onStartRtt(stream);
+		} catch (IOException e) {
+			listener.onRttInitiationFailure(connection, Connection.RttModifyStatus.SESSION_MODIFY_REQUEST_FAIL);
+		} catch (RuntimeException e) {
+			closeRtt();
+			throw e;
+		}
+	}
+
+	private void closeRtt() {
+		for (ParcelFileDescriptor[] pipe : new ParcelFileDescriptor[][] { toProvider, fromProvider })
+			if (pipe != null) for (ParcelFileDescriptor fd : pipe)
+				try { fd.close(); } catch (IOException ignored) {}
+		toProvider = fromProvider = null;
+		pendingRtt = null;
+		if (mRttCall != null) {
+			mRttCall.owner = null;
+			mRttCall = null;
+			fireOnIsRttChanged(false, null);
+		}
+	}
+
+	private final Connection.Listener listener = new Connection.Listener() {
+		@Override public void onStateChanged(Connection c, int state) { refresh(); }
+		@Override public void onAddressChanged(Connection c, Uri address, int presentation) { refresh(); }
+		@Override public void onCallerDisplayNameChanged(Connection c, String name, int presentation) { refresh(); }
+		@Override public void onVideoStateChanged(Connection c, int state) { refresh(); }
+		@Override public void onVideoProviderChanged(Connection c, Connection.VideoProvider provider) { refresh(); }
+		@Override public void onConnectionCapabilitiesChanged(Connection c, int capabilities) { refresh(); }
+		@Override public void onConnectionPropertiesChanged(Connection c, int properties) { refresh(); }
+		@Override public void onStatusHintsChanged(Connection c, StatusHints hints) { refresh(); }
+		@Override public void onPhoneAccountChanged(Connection c, PhoneAccountHandle account) { refresh(); }
+		@Override public void onExtrasChanged(Connection c, Bundle extras) { refresh(); }
+		@Override public void onExtrasRemoved(Connection c, List<String> keys) { refresh(); }
+		@Override public void onConferenceChanged(Connection c, Conference parent) { refreshRelations(); }
+		@Override public void onConferenceablesChanged(Connection c, List<Conferenceable> options) { refreshRelations(); }
+		@Override public void onConnectionEvent(Connection c, String event, Bundle data) {
+			fireOnConnectionEvent(event, data == null ? null : new Bundle(data));
+		}
+		@Override public void onPostDialWait(Connection c, String remaining) {
+			mRemainingPostDialSequence = remaining;
+			firePostDialWait(remaining);
+		}
+		@Override public void onRttInitiationSuccess(Connection c) {
+			if (pendingRtt == null) return;
+			mRttCall = pendingRtt;
+			pendingRtt = null;
+			mRttCall.owner = Call.this;
+			refresh();
+			fireOnIsRttChanged(true, mRttCall);
+		}
+		@Override public void onRttInitiationFailure(Connection c, int reason) {
+			closeRtt();
+			refresh();
+			for (CallbackRecord<Callback> record : mCallbackRecords)
+				record.getHandler().post(() -> record.getCallback().onRttInitiationFailure(Call.this, reason));
+		}
+		@Override public void onRttSessionRemotelyTerminated(Connection c) {
+			closeRtt();
+			refresh();
+		}
+		@Override public void onRemoteRttRequest(Connection c) {
+			if (!live() || mRttCall != null || pendingRtt != null) return;
+			waitingForRtt = true;
+			int id = ++rttRequestId;
+			for (CallbackRecord<Callback> record : mCallbackRecords)
+				record.getHandler().post(() -> record.getCallback().onRttRequest(Call.this, id));
+		}
+	};
+
+	private final Conference.Listener groupListener = new Conference.Listener() {
+		@Override public void onStateChanged(Conference c, int previous, int next) { refresh(); }
+		@Override public void onConnectionAdded(Conference c, Connection child) { telecom.refreshRelations(); }
+		@Override public void onConnectionRemoved(Conference c, Connection child) { telecom.refreshRelations(); }
+		@Override public void onConferenceablesChanged(Conference c, List<Conferenceable> options) { refreshRelations(); }
+		@Override public void onAddressChanged(Conference c, Uri address, int presentation) { refresh(); }
+		@Override public void onCallerDisplayNameChanged(Conference c, String name, int presentation) { refresh(); }
+		@Override public void onConnectionCapabilitiesChanged(Conference c, int capabilities) { refresh(); }
+		@Override public void onConnectionPropertiesChanged(Conference c, int properties) { refresh(); }
+		@Override public void onVideoStateChanged(Conference c, int state) { refresh(); }
+		@Override public void onVideoProviderChanged(Conference c, Connection.VideoProvider provider) { refresh(); }
+		@Override public void onExtrasChanged(Conference c, Bundle extras) { refresh(); }
+		@Override public void onExtrasRemoved(Conference c, List<String> keys) { refresh(); }
+		@Override public void onStatusHintsChanged(Conference c, StatusHints hints) { refresh(); }
+		@Override public void onConnectionEvent(Conference c, String event, Bundle data) {
+			fireOnConnectionEvent(event, data == null ? null : new Bundle(data));
+		}
+	};
 }

@@ -16,26 +16,28 @@
 
 package android.service.notification;
 
+import android.app.AutomaticZenRule;
+import android.app.NotificationManager;
 import android.app.Service;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.IBinder;
 import android.util.Log;
+import java.util.Map;
 
 /**
  * A service that provides conditions about boolean state.
- * AOSP core/java/android/service/notification/ConditionProviderService.java. The system binds it through
- * IConditionProvider and sets mIsConnected on the first onConnected(); ATL has no notification manager
- * that binds, so the service stays "not yet bound" as in AOSP before that call. requestRebind() and
- * requestUnbind() ask that manager, which only acts on a provider the user enabled: no-op / disconnect here.
+ * A provider can publish conditions only for its own enabled rules.
  */
 @Deprecated
 public abstract class ConditionProviderService extends Service {
 	private final String TAG = ConditionProviderService.class.getSimpleName()
 			+ "[" + getClass().getSimpleName() + "]";
 
-	boolean mIsConnected;
+	private volatile NotificationBinding binding;
+	private NotificationBinding.Endpoint endpoint;
+	private final NotificationManager manager = new NotificationManager();
 
 	public static final String SERVICE_INTERFACE = "android.service.notification.ConditionProviderService";
 
@@ -67,34 +69,82 @@ public abstract class ConditionProviderService extends Service {
 		notifyConditions(new Condition[]{ condition });
 	}
 
-	/* AOSP: returns unless isBound(); the notification manager is only reached when bound, so here nothing
-	 * is ever sent */
 	@Deprecated
 	public final void notifyConditions(Condition... conditions) {
-		if (!isBound() || conditions == null) return;
+		NotificationBinding current = binding;
+		if (current == null || conditions == null || conditions.length == 0) return;
+		if (!current.approved()) {
+			current.close();
+			return;
+		}
+		try {
+			for (Map.Entry<String, AutomaticZenRule> entry : manager.getAutomaticZenRules().entrySet()) {
+				AutomaticZenRule rule = entry.getValue();
+				if (!rule.isEnabled() || !current.component.equals(rule.getOwner())) continue;
+				for (Condition condition : conditions) {
+					if (condition != null && condition.id.equals(rule.getConditionId()) && binding == current)
+						manager.setAutomaticZenRuleState(entry.getKey(), condition);
+				}
+			}
+		} catch (SecurityException revoked) {
+			current.close();
+		}
 	}
 
-	/* AOSP requestBindProvider: the manager rebinds a provider that is enabled, none is here */
 	@Deprecated
-	public static final void requestRebind(ComponentName componentName) {}
+	public static final void requestRebind(ComponentName componentName) {
+		NotificationBinding.rebind(componentName, false);
+	}
 
-	/* AOSP requestUnbindProvider, then disables future messages */
 	@Deprecated
 	public final void requestUnbind() {
-		mIsConnected = false;
+		NotificationBinding current = binding;
+		if (current != null) {
+			binding = null;
+			current.close();
+		}
 	}
 
 	@Override
-	public IBinder onBind(Intent intent) {
-		/* kein IConditionProvider-Stub, niemand bindet */
-		return null;
+	public synchronized IBinder onBind(Intent intent) {
+		if (endpoint == null)
+			endpoint = new NotificationBinding.Endpoint(this, "android.service.notification.IConditionProvider");
+		return endpoint;
+	}
+
+	void connected(NotificationBinding connection) {
+		Map<String, AutomaticZenRule> rules;
+		try {
+			rules = manager.getAutomaticZenRules();
+		} catch (SecurityException denied) {
+			connection.close();
+			return;
+		}
+		binding = connection;
+		onConnected();
+		for (AutomaticZenRule rule : rules.values()) {
+			if (binding != connection) return;
+			if (rule.isEnabled() && connection.component.equals(rule.getOwner()) && rule.getConditionId() != null)
+				onSubscribe(rule.getConditionId());
+		}
+	}
+
+	void disconnected(NotificationBinding connection) {
+		if (binding == connection) binding = null;
+	}
+
+	@Override
+	public void onDestroy() {
+		requestUnbind();
+		super.onDestroy();
 	}
 
 	/* AOSP ConditionProviderService.isBound */
 	public boolean isBound() {
-		if (!mIsConnected) {
+		if (binding == null) {
 			Log.w(TAG, "Condition provider service not yet bound.");
+			return false;
 		}
-		return mIsConnected;
+		return true;
 	}
 }

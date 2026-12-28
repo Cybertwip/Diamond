@@ -115,19 +115,22 @@ public class DatePicker extends FrameLayout {
 	}
 
 	public void setOnDateChangedListener(OnDateChangedListener onDateChangedListener) {
-		gtk(() -> nativeSetOnDateChangedListener(widget));
+		if (on_date_changed_listener == null && onDateChangedListener != null)
+			gtk(() -> nativeSetOnDateChangedListener(widget));
 		on_date_changed_listener = onDateChangedListener;
 	}
 
 	@Export
 	private void onDateChange() {
+		mDate = currentDate();
 		if (on_date_changed_listener != null) {
-			on_date_changed_listener.onDateChanged(this, getYear(), getMonth(), getDayOfMonth());
+			on_date_changed_listener.onDateChanged(this, mDate.get(Calendar.YEAR), mDate.get(Calendar.MONTH),
+			    mDate.get(Calendar.DAY_OF_MONTH));
 		}
 	}
 
 	/* the date set last, for the getters off the main thread (the GtkCalendar starts at today) */
-	private Calendar mDate;
+	private volatile Calendar mDate;
 
 	private Calendar javaDate() {
 		return mDate != null ? mDate : Calendar.getInstance();
@@ -146,9 +149,13 @@ public class DatePicker extends FrameLayout {
 	}
 
 	public void updateDate(int year, int month, int dayOfMonth) {
-		mDate = Calendar.getInstance();
-		mDate.set(year, month, dayOfMonth);
-		gtk(() -> nativeUpdateDate(widget, year, month, dayOfMonth));
+		Calendar selected = Calendar.getInstance();
+		selected.set(year, month, dayOfMonth);
+		if (selected.before(mMinDate)) selected.setTimeInMillis(mMinDate.getTimeInMillis());
+		if (selected.after(mMaxDate)) selected.setTimeInMillis(mMaxDate.getTimeInMillis());
+		mDate = selected;
+		gtk(() -> nativeUpdateDate(widget, selected.get(Calendar.YEAR), selected.get(Calendar.MONTH),
+		    selected.get(Calendar.DAY_OF_MONTH)));
 	}
 
 	@Override

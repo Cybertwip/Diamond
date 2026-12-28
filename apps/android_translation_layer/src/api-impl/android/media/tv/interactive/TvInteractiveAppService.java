@@ -1,11 +1,25 @@
 package android.media.tv.interactive;
 
-/* AOSP frameworks/base/media/java/android/media/tv/interactive/TvInteractiveAppService.java (public API surface; no backing service in ATL, bodies follow the AOSP no-service path) */
+import android.graphics.Rect;
+import android.media.tv.TvServiceConnection;
+import android.media.tv.TvSurface;
+import android.media.tv.interactive.TvInteractiveAppView.TvInteractiveAppCallback;
+import android.net.Uri;
+import android.os.Bundle;
+
+import java.util.function.BiConsumer;
+
 public abstract class TvInteractiveAppService extends android.app.Service {
     public TvInteractiveAppService()  {}
-    public final void notifyStateChanged(int arg0, int arg1, int arg2) {  }
+    public final void notifyStateChanged(int type, int state, int error) {
+        String id = new android.content.ComponentName(this, getClass()).flattenToShortString();
+        new android.os.Handler(getMainLooper()).post(
+                () -> TvInteractiveAppManager.stateChanged(id, type, state, error));
+    }
     public void onAppLinkCommand(android.os.Bundle arg0) {  }
-    public final android.os.IBinder onBind(android.content.Intent arg0) { return null; }
+    public final android.os.IBinder onBind(android.content.Intent intent) {
+        return TvServiceConnection.endpoint(this);
+    }
     public abstract android.media.tv.interactive.TvInteractiveAppService.Session onCreateSession(String arg0, int arg1);
     public void onRegisterAppLinkInfo(android.media.tv.interactive.AppLinkInfo arg0) {  }
     public void onUnregisterAppLinkInfo(android.media.tv.interactive.AppLinkInfo arg0) {  }
@@ -38,13 +52,35 @@ public abstract class TvInteractiveAppService extends android.app.Service {
     public static final String TIME_SHIFT_COMMAND_TYPE_SET_PLAYBACK_PARAMS = "set_playback_params";
 
     public abstract static class Session implements android.view.KeyEvent.Callback {
-        public Session(android.content.Context arg0)  {}
-        public boolean isMediaViewEnabled() { return false; }
-        public void layoutSurface(int arg0, int arg1, int arg2, int arg3) {  }
-        public void notifyAdBufferReady(android.media.tv.AdBuffer arg0) {  }
-        public final void notifyBiInteractiveAppCreated(android.net.Uri arg0, String arg1) {  }
-        public void notifySessionStateChanged(int arg0, int arg1) {  }
-        public final void notifyTeletextAppStateChanged(int arg0) {  }
+        final TvServiceConnection.Events<TvSurface.Client<TvInteractiveAppCallback>> events =
+                new TvServiceConnection.Events<>();
+        private volatile boolean mediaEnabled;
+
+        public Session(android.content.Context context) {}
+
+        private void request(BiConsumer<TvInteractiveAppCallback, String> event) {
+            events.post(client -> client.dispatch(event));
+        }
+
+        public boolean isMediaViewEnabled() {
+            return mediaEnabled;
+        }
+
+        public void setMediaViewEnabled(boolean enabled) {
+            if (mediaEnabled == enabled) return;
+            mediaEnabled = enabled;
+            events.post(client -> client.surface.setEnabled(enabled));
+        }
+
+        public void layoutSurface(int left, int top, int right, int bottom) {
+            Rect frame = TvSurface.frame(left, top, right, bottom);
+            events.post(client -> client.surface.setFrame(frame));
+        }
+
+        public void notifySessionStateChanged(int state, int error) {
+            request((callback, id) -> callback.onStateChanged(id, state, error));
+        }
+
         public void onAdBufferConsumed(android.media.tv.AdBuffer arg0) {  }
         public void onAdResponse(android.media.tv.AdResponse arg0) {  }
         public void onAvailableSpeeds(float[] arg0) {  }
@@ -101,31 +137,128 @@ public abstract class TvInteractiveAppService extends android.app.Service {
         public void onVideoAvailable() {  }
         public void onVideoFreezeUpdated(boolean arg0) {  }
         public void onVideoUnavailable(int arg0) {  }
-        public void removeBroadcastInfo(int arg0) {  }
-        public void requestAd(android.media.tv.AdRequest arg0) {  }
-        public void requestAvailableSpeeds() {  }
-        public void requestBroadcastInfo(android.media.tv.BroadcastInfoRequest arg0) {  }
-        public void requestCertificate(String arg0, int arg1) {  }
-        public void requestCurrentChannelLcn() {  }
-        public void requestCurrentChannelUri() {  }
-        public void requestCurrentTvInputId() {  }
-        public void requestCurrentVideoBounds() {  }
-        public void requestScheduleRecording(String arg0, String arg1, android.net.Uri arg2, android.net.Uri arg3, android.os.Bundle arg4) {  }
-        public void requestScheduleRecording(String arg0, String arg1, android.net.Uri arg2, long arg3, long arg4, int arg5, android.os.Bundle arg6) {  }
-        public void requestSelectedTrackInfo() {  }
-        public void requestSigning(String arg0, String arg1, String arg2, byte[] arg3) {  }
-        public void requestSigning(String arg0, String arg1, String arg2, int arg3, byte[] arg4) {  }
-        public void requestStartRecording(String arg0, android.net.Uri arg1) {  }
-        public void requestStopRecording(String arg0) {  }
-        public void requestStreamVolume() {  }
-        public void requestTimeShiftMode() {  }
-        public void requestTrackInfoList() {  }
-        public void requestTvRecordingInfo(String arg0) {  }
-        public void requestTvRecordingInfoList(int arg0) {  }
-        public void sendPlaybackCommandRequest(String arg0, android.os.Bundle arg1) {  }
-        public void sendTimeShiftCommandRequest(String arg0, android.os.Bundle arg1) {  }
-        public void setMediaViewEnabled(boolean arg0) {  }
-        public void setTvRecordingInfo(String arg0, android.media.tv.TvRecordingInfo arg1) {  }
-        public void setVideoBounds(android.graphics.Rect arg0) {  }
+        public void requestCurrentChannelUri() {
+            request(TvInteractiveAppCallback::onRequestCurrentChannelUri);
+        }
+
+        public void requestCurrentTvInputId() {
+            request(TvInteractiveAppCallback::onRequestCurrentTvInputId);
+        }
+
+        public void requestCurrentVideoBounds() {
+            request(TvInteractiveAppCallback::onRequestCurrentVideoBounds);
+        }
+
+        public void requestTrackInfoList() {
+            request(TvInteractiveAppCallback::onRequestTrackInfoList);
+        }
+
+        public void requestCurrentChannelLcn() {
+            request(TvInteractiveAppCallback::onRequestCurrentChannelLcn);
+        }
+
+        public void requestStreamVolume() {
+            request(TvInteractiveAppCallback::onRequestStreamVolume);
+        }
+
+        public void requestTimeShiftMode() {
+            request(TvInteractiveAppCallback::onRequestTimeShiftMode);
+        }
+
+        public void requestAvailableSpeeds() {
+            request(TvInteractiveAppCallback::onRequestAvailableSpeeds);
+        }
+
+        public void requestSelectedTrackInfo() {
+            request(TvInteractiveAppCallback::onRequestSelectedTrackInfo);
+        }
+
+        public void requestSigning(String signingId, String algorithm, String alias, byte[] data) {
+            byte[] copy = data.clone();
+            request((cb, id) -> cb.onRequestSigning(id, signingId, algorithm, alias, copy));
+        }
+
+        public void requestSigning(String signingId, String algorithm, String host, int port, byte[] data) {
+            byte[] copy = data.clone();
+            request((cb, id) -> cb.onRequestSigning(id, signingId, algorithm, host, port, copy));
+        }
+
+        public void requestCertificate(String host, int port) {
+            request((cb, id) -> cb.onRequestCertificate(id, host, port));
+        }
+
+        public void notifyAdBufferReady(android.media.tv.AdBuffer buffer) {
+            events.postBuffer(buffer, (client, copy) ->
+                    client.input(input -> input.onAdBufferReady(copy)));
+        }
+
+        public void requestBroadcastInfo(android.media.tv.BroadcastInfoRequest request) {
+            events.post(client -> client.input(input -> input.onRequestBroadcastInfo(request)));
+        }
+
+        public void removeBroadcastInfo(int requestId) {
+            events.post(client -> client.input(input -> input.onRemoveBroadcastInfo(requestId)));
+        }
+
+        public void requestAd(android.media.tv.AdRequest request) {
+            events.post(client -> client.input(input -> input.onRequestAd(request)));
+        }
+
+        public final void notifyBiInteractiveAppCreated(Uri uri, String appId) {
+            request((cb, id) -> cb.onBiInteractiveAppCreated(id, uri, appId));
+        }
+
+        public final void notifyTeletextAppStateChanged(int state) {
+            request((cb, id) -> cb.onTeletextAppStateChanged(id, state));
+        }
+
+        public void requestStartRecording(String requestId, Uri programUri) {
+            request((cb, id) -> cb.onRequestStartRecording(id, requestId, programUri));
+        }
+
+        public void requestStopRecording(String recordingId) {
+            request((cb, id) -> cb.onRequestStopRecording(id, recordingId));
+        }
+
+        public void requestScheduleRecording(String requestId, String inputId, Uri channelUri,
+                Uri programUri, Bundle params) {
+            Bundle copy = new Bundle(params);
+            request((cb, id) -> cb.onRequestScheduleRecording(id, requestId, inputId,
+                    channelUri, programUri, copy));
+        }
+
+        public void requestScheduleRecording(String requestId, String inputId, Uri channelUri,
+                long start, long duration, int repeatDays, Bundle params) {
+            Bundle copy = new Bundle(params);
+            request((cb, id) -> cb.onRequestScheduleRecording(id, requestId, inputId,
+                    channelUri, start, duration, repeatDays, copy));
+        }
+
+        public void requestTvRecordingInfo(String recordingId) {
+            request((cb, id) -> cb.onRequestTvRecordingInfo(id, recordingId));
+        }
+
+        public void requestTvRecordingInfoList(int type) {
+            request((cb, id) -> cb.onRequestTvRecordingInfoList(id, type));
+        }
+
+        public void setTvRecordingInfo(String recordingId, android.media.tv.TvRecordingInfo info) {
+            request((cb, id) -> cb.onSetTvRecordingInfo(id, recordingId, info));
+        }
+
+        public void sendPlaybackCommandRequest(String command, Bundle params) {
+            Bundle copy = params == null ? null : new Bundle(params);
+            request((cb, id) -> cb.onPlaybackCommandRequest(id, command, copy));
+        }
+
+        public void sendTimeShiftCommandRequest(String command, Bundle params) {
+            Bundle copy = params == null ? null : new Bundle(params);
+            request((cb, id) -> cb.onTimeShiftCommandRequest(id, command, copy));
+        }
+
+        public void setVideoBounds(Rect bounds) {
+            Rect copy = new Rect(bounds);
+            request((cb, id) -> cb.onSetVideoBounds(id, copy));
+        }
     }
 }

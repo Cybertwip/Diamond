@@ -33,7 +33,12 @@ public class AccessibilityManager {
 
 	public boolean isTouchExplorationEnabled() { return false; }
 
-	public boolean isEnabled() { return false; }
+	public boolean isEnabled() { return hasAnyDirectConnection(); }
+
+	/** @hide A direct query does not enable a service or touch exploration. */
+	public boolean hasAnyDirectConnection() {
+		return AccessibilityInteractionClient.hasAnyDirectConnection();
+	}
 
 	/* no accessibility tool requests nodes of ATL's views (AOSP: valid only while a node request is in progress) */
 	public boolean isRequestFromAccessibilityTool() { return false; }
@@ -42,8 +47,7 @@ public class AccessibilityManager {
 		return new ArrayList<>();
 	}
 
-	/* the listeners are kept as AOSP does; accessibility and touch exploration are never on here, so the state never
-	 * changes and they are never called */
+	/* AOSP reports service state changes here. Direct connections are local to the process. */
 	private final ArrayList<AccessibilityStateChangeListener> mAccessibilityStateChangeListeners = new ArrayList<>();
 	private final ArrayList<TouchExplorationStateChangeListener> mTouchExplorationStateChangeListeners = new ArrayList<>();
 

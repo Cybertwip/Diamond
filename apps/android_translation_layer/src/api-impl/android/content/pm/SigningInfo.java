@@ -2,28 +2,41 @@ package android.content.pm;
 
 import android.os.Parcel;
 import android.os.Parcelable;
+import android.util.ArraySet;
+import java.security.PublicKey;
+import java.util.Collection;
 
 /**
  * Information pertaining to the signing certificates used to sign a package.
- *
- * As AOSP's SigningInfo over PackageParser.SigningDetails, with only the APK's signers
- * (ATL knows no key rotation, so there are no past signing certificates).
  */
 public final class SigningInfo implements Parcelable {
-	private final Signature[] signatures;
+	public static final int VERSION_JAR = 1;
+	public static final int VERSION_SIGNING_BLOCK_V2 = 2;
+	public static final int VERSION_SIGNING_BLOCK_V3 = 3;
+	public static final int VERSION_SIGNING_BLOCK_V4 = 4;
 
-	/* AOSP SigningInfo(Parcel) / writeToParcel() / CREATOR: the wire format of android-14's SigningDetails (unknown flag,
-	 * signers, signature scheme version, public keys, past signing certificates). ATL knows neither the scheme
-	 * version (written as 0, SignatureSchemeVersion.UNKNOWN), the public keys nor rotation (both written as null). */
+	private final Signature[] signatures;
+	private final int schemeVersion;
+	private final ArraySet<PublicKey> publicKeys;
+	private final Signature[] history;
+
+	/* Keep the existing SigningDetails wire order, including the short unknown form. */
 	private SigningInfo(Parcel in) {
 		if (in.readBoolean()) {
 			signatures = null;
+			schemeVersion = 0;
+			publicKeys = null;
+			history = null;
 			return;
 		}
 		signatures = in.createTypedArray(Signature.CREATOR);
-		in.readInt();
-		in.readArraySet(null);
-		in.createTypedArray(Signature.CREATOR);
+		schemeVersion = in.readInt();
+		ArraySet<?> keys = in.readArraySet(null);
+		publicKeys = keys == null ? null : new ArraySet<>(keys.size());
+		if (keys != null) {
+			for (Object key : keys) publicKeys.add((PublicKey)key);
+		}
+		history = in.createTypedArray(Signature.CREATOR);
 	}
 
 	@Override
@@ -33,9 +46,9 @@ public final class SigningInfo implements Parcelable {
 			return;
 		}
 		dest.writeTypedArray(signatures, parcelableFlags);
-		dest.writeInt(0);
-		dest.writeArraySet(null);
-		dest.writeTypedArray(null, parcelableFlags);
+		dest.writeInt(schemeVersion);
+		dest.writeArraySet(publicKeys);
+		dest.writeTypedArray(history, parcelableFlags);
 	}
 
 	public static final Parcelable.Creator<SigningInfo> CREATOR = new Parcelable.Creator<SigningInfo>() {
@@ -51,26 +64,38 @@ public final class SigningInfo implements Parcelable {
 	};
 
 	public SigningInfo() {
-		this.signatures = null;
+		this((Signature[])null);
 	}
 
-	/* AOSP SigningInfo(int, Collection, Collection, Collection): UNKNOWN details without a scheme version or signers;
-	 * ATL keeps neither the public keys nor the past signing certificates, so those two are not stored */
-	public SigningInfo(int schemeVersion, java.util.Collection<Signature> apkContentsSigners, java.util.Collection<java.security.PublicKey> publicKeys,
-	                   java.util.Collection<Signature> signingCertificateHistory) {
-		if (schemeVersion <= 0 || apkContentsSigners == null || apkContentsSigners.isEmpty())
-			this.signatures = null;
-		else
-			this.signatures = apkContentsSigners.toArray(new Signature[apkContentsSigners.size()]);
+	public SigningInfo(int schemeVersion, Collection<Signature> apkContentsSigners, Collection<PublicKey> publicKeys,
+	                   Collection<Signature> signingCertificateHistory) {
+		boolean known = schemeVersion > 0 && apkContentsSigners != null && !apkContentsSigners.isEmpty();
+		signatures = known ? apkContentsSigners.toArray(new Signature[0]) : null;
+		this.schemeVersion = known ? schemeVersion : 0;
+		this.publicKeys = known && publicKeys != null && !publicKeys.isEmpty() ? new ArraySet<>(publicKeys) : null;
+		Signature[] past = known && signingCertificateHistory != null && !signingCertificateHistory.isEmpty()
+		    ? signingCertificateHistory.toArray(new Signature[0]) : null;
+		history = past != null && !Signature.areExactMatch(signatures, past) ? past : null;
 	}
 
 	public SigningInfo(SigningInfo orig) {
-		this.signatures = orig.signatures == null ? null : orig.signatures.clone();
+		// Arrays and sets are private and never returned directly.
+		signatures = orig.signatures;
+		schemeVersion = orig.schemeVersion;
+		publicKeys = orig.publicKeys;
+		history = orig.history;
 	}
 
 	/** @hide */
 	public SigningInfo(Signature[] signatures) {
-		this.signatures = signatures;
+		this(signatures, 0);
+	}
+
+	SigningInfo(Signature[] signatures, int version) {
+		this.signatures = signatures == null ? null : signatures.clone();
+		schemeVersion = version;
+		publicKeys = null;
+		history = null;
 	}
 
 	@Override
@@ -91,7 +116,7 @@ public final class SigningInfo implements Parcelable {
 	 * platform verifies, and uses, to allow the use of new signing certificates.
 	 */
 	public boolean hasPastSigningCertificates() {
-		return false;
+		return history != null && history.length > 0;
 	}
 
 	/**
@@ -102,23 +127,24 @@ public final class SigningInfo implements Parcelable {
 		if (hasMultipleSigners()) {
 			return null;
 		}
-		return getApkContentsSigners();
+		return hasPastSigningCertificates() ? history.clone() : getApkContentsSigners();
 	}
 
-	/**
-	 * AOSP SigningInfo.getSchemeVersion(): the signature scheme version of the signing details. ATL does not
-	 * track it (the parcel writes 0 as well): SignatureSchemeVersion.UNKNOWN.
-	 */
 	public int getSchemeVersion() {
-		return 0;
+		return schemeVersion;
+	}
+
+	public boolean signersMatchExactly(SigningInfo other) {
+		return Signature.areExactMatch(signatures, other.signatures);
 	}
 
 	/**
 	 * Returns the public keys for the signing certificates (AOSP SigningDetails.getPublicKeys(): the keys of
 	 * the signers' certificates).
 	 */
-	public java.util.Collection<java.security.PublicKey> getPublicKeys() {
-		java.util.ArrayList<java.security.PublicKey> keys = new java.util.ArrayList<>();
+	public Collection<PublicKey> getPublicKeys() {
+		if (publicKeys != null) return new ArraySet<>(publicKeys);
+		ArraySet<PublicKey> keys = new ArraySet<>();
 		if (signatures != null) {
 			for (Signature signature : signatures) {
 				try {

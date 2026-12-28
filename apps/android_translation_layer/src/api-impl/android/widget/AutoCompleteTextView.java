@@ -36,6 +36,9 @@ import android.view.View;
 import android.view.ViewGroup.LayoutParams;
 import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
+import android.view.inputmethod.CompletionInfo;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 import com.android.internal.R;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
@@ -260,12 +263,7 @@ public class AutoCompleteTextView extends EditText implements Filter.FilterListe
 		}
 
 		mPopup = new ListPopupWindow(mPopupContext, attrs, defStyleAttr, defStyleRes);
-		mPopup.setOnDismissListener(new PopupWindow.OnDismissListener() {
-			@Override
-			public void onDismiss() {
-				unregisterOnBackInvokedCallback();
-			}
-		});
+		setOnDismissListener(null);
 		mPopup.setSoftInputMode(/*WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE*/ 0x00000010);
 		mPopup.setPromptPosition(ListPopupWindow.POSITION_PROMPT_BELOW);
 		mPopup.setListSelector(popupListSelector);
@@ -712,17 +710,11 @@ public class AutoCompleteTextView extends EditText implements Filter.FilterListe
 	 * @param dismissListener Listener to invoke when completions are dismissed
 	 */
 	public void setOnDismissListener(final OnDismissListener dismissListener) {
-		PopupWindow.OnDismissListener wrappedListener = null;
-		if (dismissListener != null) {
-			wrappedListener = new PopupWindow.OnDismissListener() {
-				@Override
-				public void onDismiss() {
-					dismissListener.onDismiss();
-					unregisterOnBackInvokedCallback();
-				}
-			};
-		}
-		mPopup.setOnDismissListener(wrappedListener);
+		mPopup.setOnDismissListener(() -> {
+			unregisterOnBackInvokedCallback();
+			if (dismissListener != null)
+				dismissListener.onDismiss();
+		});
 	}
 
 	/**
@@ -1032,12 +1024,10 @@ public class AutoCompleteTextView extends EditText implements Filter.FilterListe
 		performCompletion(null, -1, -1);
 	}
 
-	// @Override
-	// public void onCommitCompletion(CompletionInfo completion) {
-	// 	if (isPopupShowing()) {
-	// 		mPopup.performItemClick(completion.getPosition());
-	// 	}
-	// }
+	public void onCommitCompletion(CompletionInfo completion) {
+		if (isPopupShowing())
+			mPopup.performItemClick(completion.getPosition());
+	}
 
 	private void performCompletion(View selectedView, int position, long id) {
 		if (isPopupShowing()) {
@@ -1196,10 +1186,10 @@ public class AutoCompleteTextView extends EditText implements Filter.FilterListe
 	 * <p>Closes the drop down if present on screen.</p>
 	 */
 	public void dismissDropDown() {
-		// InputMethodManager imm = getContext().getSystemService(InputMethodManager.class);
-		// if (imm != null) {
-		// 	imm.displayCompletions(this, null);
-		// }
+		InputMethodManager imm = getContext().getSystemService(InputMethodManager.class);
+		if (imm != null)
+			imm.displayCompletions(this, null);
+		unregisterOnBackInvokedCallback();
 		mPopup.dismiss();
 		mPopupCanBeUpdated = false;
 	}
@@ -1316,33 +1306,21 @@ public class AutoCompleteTextView extends EditText implements Filter.FilterListe
 	}
 
 	private void buildImeCompletions() {
-		// final ListAdapter adapter = mAdapter;
-		// if (adapter != null) {
-		// 	InputMethodManager imm = getContext().getSystemService(InputMethodManager.class);
-		// 	if (imm != null) {
-		// 		final int count = Math.min(adapter.getCount(), 20);
-		// 		CompletionInfo[] completions = new CompletionInfo[count];
-		// 		int realCount = 0;
-
-		// 		for (int i = 0; i < count; i++) {
-		// 			if (adapter.isEnabled(i)) {
-		// 				Object item = adapter.getItem(i);
-		// 				long id = adapter.getItemId(i);
-		// 				completions[realCount] = new CompletionInfo(id, realCount,
-		// 						convertSelectionToString(item));
-		// 				realCount++;
-		// 			}
-		// 		}
-
-		// 		if (realCount != count) {
-		// 			CompletionInfo[] tmp = new CompletionInfo[realCount];
-		// 			System.arraycopy(completions, 0, tmp, 0, realCount);
-		// 			completions = tmp;
-		// 		}
-
-		// 		imm.displayCompletions(this, completions);
-		// 	}
-		// }
+		if (mAdapter == null)
+			return;
+		InputMethodManager imm = getContext().getSystemService(InputMethodManager.class);
+		if (imm == null)
+			return;
+		int count = Math.min(mAdapter.getCount(), 20);
+		CompletionInfo[] completions = new CompletionInfo[count];
+		int used = 0;
+		for (int i = 0; i < count; i++) {
+			if (mAdapter.isEnabled(i)) {
+				completions[used++] = new CompletionInfo(mAdapter.getItemId(i), i,
+				    convertSelectionToString(mAdapter.getItem(i)));
+			}
+		}
+		imm.displayCompletions(this, java.util.Arrays.copyOf(completions, used));
 	}
 
 	/**
@@ -1399,33 +1377,27 @@ public class AutoCompleteTextView extends EditText implements Filter.FilterListe
 		return AutoCompleteTextView.class.getName();
 	}
 
+	private OnBackInvokedDispatcher mBackDispatcher;
+	private final OnBackInvokedCallback mBackCallback = () -> {
+		if (isPopupShowing())
+			dismissDropDown();
+	};
+
 	private void unregisterOnBackInvokedCallback() {
-		// if (!mBackCallbackRegistered) {
-		// 	return;
-		// }
-		// OnBackInvokedDispatcher dispatcher = findOnBackInvokedDispatcher();
-		// if (dispatcher == null) {
-		// 	return;
-		// }
-		// if (WindowOnBackInvokedDispatcher.isOnBackInvokedCallbackEnabled(mPopupContext)) {
-		// 	dispatcher.unregisterOnBackInvokedCallback(mBackCallback);
-		// }
-		// mBackCallbackRegistered = false;
+		if (mBackDispatcher != null) {
+			mBackDispatcher.unregisterOnBackInvokedCallback(mBackCallback);
+			mBackDispatcher = null;
+		}
 	}
 
 	private void registerOnBackInvokedCallback() {
-		// if (mBackCallbackRegistered) {
-		// 	return;
-		// }
-		// OnBackInvokedDispatcher dispatcher =  findOnBackInvokedDispatcher();
-		// if (dispatcher == null) {
-		// 	return;
-		// }
-		// if (WindowOnBackInvokedDispatcher.isOnBackInvokedCallbackEnabled(mPopupContext)) {
-		// 	dispatcher.registerOnBackInvokedCallback(
-		// 			OnBackInvokedDispatcher.PRIORITY_OVERLAY, mBackCallback);
-		// }
-		// mBackCallbackRegistered = true;
+		if (mBackDispatcher != null)
+			return;
+		OnBackInvokedDispatcher dispatcher = findOnBackInvokedDispatcher();
+		if (dispatcher != null) {
+			dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_OVERLAY, mBackCallback);
+			mBackDispatcher = dispatcher;
+		}
 	}
 
 	private class DropDownItemClickListener implements AdapterView.OnItemClickListener {

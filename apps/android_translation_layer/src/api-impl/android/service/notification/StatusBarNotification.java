@@ -114,8 +114,19 @@ public class StatusBarNotification implements Parcelable {
 	/* AOSP StatusBarNotification.clone and cloneShallow */
 	@Override
 	public StatusBarNotification clone() {
+		return cloneShallow(notification.clone());
+	}
+
+	/** @hide */
+	public StatusBarNotification cloneLight() {
+		Notification light = new Notification();
+		notification.cloneInto(light, false);
+		return cloneShallow(light);
+	}
+
+	private StatusBarNotification cloneShallow(Notification copy) {
 		return new StatusBarNotification(this.pkg, this.opPkg, this.id, this.tag, this.uid, this.initialPid,
-				this.notification.clone(), this.user, this.overrideGroupKey, this.postTime);
+				copy, this.user, this.overrideGroupKey, this.postTime);
 	}
 
 	private String key() {

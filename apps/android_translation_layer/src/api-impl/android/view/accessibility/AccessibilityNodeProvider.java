@@ -12,6 +12,10 @@ public class AccessibilityNodeProvider {
 		return null;
 	}
 
+	/** Called for a virtual node requested by AccessibilityNodeInfo.refreshWithExtraData. */
+	public void addExtraDataToAccessibilityNodeInfo(int virtualViewId, AccessibilityNodeInfo info,
+			String extraDataKey, Bundle arguments) {}
+
 	public boolean performAction(int virtualViewId, int action, Bundle arguments) {
 		return false;
 	}

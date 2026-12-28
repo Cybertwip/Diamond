@@ -4,6 +4,12 @@ import android.atl.annotation.Export;
 import android.graphics.Point;
 import android.graphics.Rect;
 import android.util.DisplayMetrics;
+import android.graphics.ColorSpace;
+import android.hardware.display.DeviceProductInfo;
+import android.os.DiamondState;
+import java.util.IdentityHashMap;
+import java.util.concurrent.Executor;
+import java.util.function.Consumer;
 
 @Export
 public final class Display {
@@ -18,6 +24,75 @@ public final class Display {
 
 	public static volatile int window_width = 960;
 	public static volatile int window_height = 540;
+	public static final int FLAG_ROUND = 1 << 4;
+
+	// Metadata belongs to the output, not to each of the app's Display handles.
+	// GDK currently supplies only geometry, rotation and timing. Unknown optional
+	// capabilities stay absent until furnished by an output.
+	static final class Output {
+		final int id;
+		final WindowInsets insets;
+		final DeviceProductInfo product;
+		final HdrCapabilities hdr;
+		final ColorSpace colorSpace;
+		final long vsyncOffset;
+		final boolean adaptiveRefresh;
+		final boolean minimalPostProcessing;
+		volatile float ratio = Float.NaN;
+		volatile float highestRatio = Float.NaN;
+		volatile Mode mode;
+		private IdentityHashMap<Consumer<Display>, Registration> listeners;
+
+		Output(int id, WindowInsets insets, DeviceProductInfo product, HdrCapabilities hdr,
+				ColorSpace colorSpace, long vsyncOffset, boolean adaptiveRefresh, boolean minimalPostProcessing) {
+			this.id = id;
+			this.insets = insets;
+			this.product = product;
+			this.hdr = hdr;
+			this.colorSpace = colorSpace;
+			this.vsyncOffset = vsyncOffset;
+			this.adaptiveRefresh = adaptiveRefresh;
+			this.minimalPostProcessing = minimalPostProcessing;
+		}
+
+		void updateHdrRatio(float value, float peak) {
+			Registration[] snapshot;
+			synchronized (this) {
+				if (hdr == null || hdr.mSupportedHdrTypes.length == 0 || !Float.isFinite(value) || value < 1)
+					value = Float.NaN;
+				highestRatio = Float.isFinite(peak) ? Math.max(value, peak) : value;
+				if (Float.compare(value, ratio) == 0) return;
+				ratio = value;
+				if (listeners == null) return;
+				snapshot = listeners.values().toArray(new Registration[listeners.size()]);
+			}
+			for (Registration registration : snapshot)
+				registration.executor.execute(registration);
+		}
+	}
+
+	private static final class Registration implements Runnable {
+		final Executor executor;
+		final Consumer<Display> listener;
+		final Display display;
+		volatile boolean removed;
+		Registration(Executor executor, Consumer<Display> listener, Display display) {
+			this.executor = java.util.Objects.requireNonNull(executor);
+			this.listener = java.util.Objects.requireNonNull(listener);
+			this.display = display;
+		}
+		@Override public void run() {
+			if (!removed) listener.accept(display);
+		}
+	}
+
+	private static final Output DEFAULT_OUTPUT = new Output(DEFAULT_DISPLAY, null, null, null, null, 0, false, false);
+	static final Display DEFAULT = new Display();
+	private final Output output;
+
+	public Display() { this(DEFAULT_OUTPUT); }
+
+	Display(Output output) { this.output = output; }
 
 	public void getMetrics(DisplayMetrics outMetrics) {
 		// ATL's logical display is the GTK window. Refill density and the
@@ -29,9 +104,8 @@ public final class Display {
 		getMetrics(outMetrics);
 	}
 
-	/* ATL has no display flags (no secure/private/presentation displays) */
 	public int getFlags() {
-		return 0;
+		return output.insets != null && output.insets.isRound() ? FLAG_ROUND : 0;
 	}
 
 	public int getWidth() {
@@ -54,13 +128,23 @@ public final class Display {
 	public static final int STATE_OFF = 1;
 	public static final int STATE_ON = 2;
 
-	/* ATL has the one display and it is always on and valid */
 	public boolean isValid() {
-		return true;
+		return getDisplayId() != INVALID_DISPLAY && window_width > 0 && window_height > 0;
 	}
 
+	// Poll the dashboard at most once per frame across all Display handles.
+	private static volatile long sStateReadNanos;
+	private static int sState;
+
 	public int getState() {
-		return STATE_ON;
+		if (!isValid()) return STATE_UNKNOWN;
+		long now = System.nanoTime();
+		long previous = sStateReadNanos;
+		if (previous == 0 || now - previous >= frameIntervalNanos()) {
+			sState = DiamondState.read().interactive() ? STATE_ON : STATE_OFF;
+			sStateReadNanos = now;
+		}
+		return sState;
 	}
 
 	/* AOSP: smallest/largest size the application can see after rotation; ATL does not rotate */
@@ -115,58 +199,55 @@ public final class Display {
 
 	/* AOSP Display.getDeviceProductInfo(): DisplayInfo.deviceProductInfo, set only for a display whose EDID the
 	 * display service read; the answer for a display without product information is null */
-	public android.hardware.display.DeviceProductInfo getDeviceProductInfo() {
-		return null;
+	public DeviceProductInfo getDeviceProductInfo() {
+		return output.product;
 	}
 
 	/* AOSP Display.getName() returns DisplayInfo.name; the built-in display is named by
 	 * LocalDisplayAdapter from R.string.display_manager_built_in_display_name */
 	public String getName() {
-		return "Built-in Screen";
+		if (output.product != null && output.product.getName() != null && !output.product.getName().isEmpty())
+			return output.product.getName();
+		return android.content.res.Resources.getSystem().getString(
+				com.android.internal.R.string.display_manager_built_in_display_name);
 	}
 
 	/* AOSP Display.getShape(): DisplayInfo.displayShape, which is
 	 * DisplayShape.createDefaultDisplayShape() for a device without a shape spec */
 	public DisplayShape getShape() {
-		return DisplayShape.createDefaultDisplayShape(getWidth(), getHeight(), false);
+		if (output.insets != null && output.insets.getDisplayShape() != null)
+			return output.insets.getDisplayShape();
+		return DisplayShape.createDefaultDisplayShape(getWidth(), getHeight(), (getFlags() & FLAG_ROUND) != 0);
 	}
 
 	public long getAppVsyncOffsetNanos() {
-		return 0; // what else would we return here?
+		return output.vsyncOffset;
 	}
 
-	/* AOSP 14 Display: the desktop display has no HDR capabilities (DisplayInfo.hdrCapabilities null),
-	 * no HDR/SDR ratio and no rounded corners */
 	public HdrCapabilities getHdrCapabilities() {
-		return null;
+		return output.hdr;
 	}
 
 	public boolean isHdr() {
-		HdrCapabilities hdrCapabilities = getHdrCapabilities();
-		if (hdrCapabilities == null) {
-			return false;
-		}
-		return !(hdrCapabilities.getSupportedHdrTypes().length == 0);
+		return output.hdr != null && output.hdr.mSupportedHdrTypes.length > 0;
 	}
 
 	public float getHdrSdrRatio() {
-		return 1.0f;
+		float ratio = output.ratio;
+		return Float.isNaN(ratio) ? 1.0f : ratio;
 	}
 
-	/* AOSP Display.isHdrSdrRatioAvailable(): DisplayInfo.hdrSdrRatio is NaN for a display without HDR */
 	public boolean isHdrSdrRatioAvailable() {
-		return false;
+		return !Float.isNaN(output.ratio);
 	}
 
-	/* AOSP 16 Display.getHighestHdrSdrRatio(): 1 when isHdrSdrRatioAvailable() is false */
 	public float getHighestHdrSdrRatio() {
-		return 1.0f;
+		float highest = output.highestRatio;
+		return Float.isNaN(highest) ? 1.0f : highest;
 	}
 
-	/* AOSP 16 Display.hasArrSupport(): DisplayInfo.hasArrSupport, false for a display without adaptive refresh
-	 * rate (ATL's one mode) */
 	public boolean hasArrSupport() {
-		return false;
+		return output.adaptiveRefresh;
 	}
 
 	/* AOSP Display.getOrientation() (deprecated) */
@@ -179,33 +260,39 @@ public final class Display {
 		return new float[] {getRefreshRate()};
 	}
 
-	/* AOSP Display.isWideColorGamut()/getPreferredWideGamutColorSpace(): ATL draws in sRGB, so the display has no
-	 * wide colour gamut mode and the preferred wide gamut colour space is null */
 	public boolean isWideColorGamut() {
-		return false;
+		return output.colorSpace != null && output.colorSpace.isWideGamut();
 	}
 
-	public android.graphics.ColorSpace getPreferredWideGamutColorSpace() {
-		return null;
+	public ColorSpace getPreferredWideGamutColorSpace() {
+		return isWideColorGamut() ? output.colorSpace : null;
 	}
 
-	/* AOSP Display.isMinimalPostProcessingSupported(): DisplayInfo.minimalPostProcessingSupported, false unless the
-	 * display (an HDMI sink with ALLM/game content type) says so */
 	public boolean isMinimalPostProcessingSupported() {
-		return false;
+		return output.minimalPostProcessing;
 	}
 
-	public void registerHdrSdrRatioChangedListener(java.util.concurrent.Executor executor, java.util.function.Consumer<Display> listener) {
-		if (!isHdrSdrRatioAvailable()) {
-			throw new IllegalStateException("HDR/SDR ratio changed not available");
+	public void registerHdrSdrRatioChangedListener(Executor executor, Consumer<Display> listener) {
+		synchronized (output) {
+			if (!isHdrSdrRatioAvailable())
+				throw new IllegalStateException("HDR/SDR ratio changed not available");
+			if (output.listeners == null) output.listeners = new IdentityHashMap<>();
+			if (!output.listeners.containsKey(listener))
+				output.listeners.put(listener, new Registration(executor, listener, this));
 		}
 	}
 
-	public void unregisterHdrSdrRatioChangedListener(java.util.function.Consumer<Display> listener) {
+	public void unregisterHdrSdrRatioChangedListener(Consumer<Display> listener) {
+		synchronized (output) {
+			if (output.listeners == null) return;
+			Registration registration = output.listeners.remove(listener);
+			if (registration != null) registration.removed = true;
+			if (output.listeners.isEmpty()) output.listeners = null;
+		}
 	}
 
 	public RoundedCorner getRoundedCorner(int position) {
-		return null;
+		return output.insets == null ? null : output.insets.getRoundedCorner(position);
 	}
 
 	/* AOSP Display.HdrCapabilities */
@@ -226,7 +313,7 @@ public final class Display {
 		}
 
 		public HdrCapabilities(int[] supportedHdrTypes, float maxLuminance, float maxAverageLuminance, float minLuminance) {
-			mSupportedHdrTypes = supportedHdrTypes;
+			mSupportedHdrTypes = supportedHdrTypes.clone();
 			java.util.Arrays.sort(mSupportedHdrTypes);
 			mMaxLuminance = maxLuminance;
 			mMaxAverageLuminance = maxAverageLuminance;
@@ -318,7 +405,7 @@ public final class Display {
 	}
 
 	public int getDisplayId() {
-		return 0;
+		return output.id;
 	}
 
 	public long getPresentationDeadlineNanos() {
@@ -339,11 +426,20 @@ public final class Display {
 	}
 
 	public DisplayCutout getCutout() {
-		return DisplayCutout.NO_CUTOUT;
+		return output.insets == null ? null : output.insets.getDisplayCutout();
 	}
 
 	public Display.Mode getMode() {
-		return new Mode(1, window_width, window_height, sRefreshMilliHz / 1000f);
+		// Mode is immutable. Reuse a snapshot until GDK changes the geometry or rate.
+		int width = window_width, height = window_height;
+		float rate = sRefreshMilliHz / 1000f;
+		Mode mode = output.mode;
+		if (mode == null || !mode.matches(width, height, rate)) {
+			mode = new Mode(1, width, height, rate, new float[0],
+					output.hdr == null ? new int[0] : output.hdr.mSupportedHdrTypes);
+			output.mode = mode;
+		}
+		return mode;
 	}
 
 	public static final class Mode implements android.os.Parcelable {

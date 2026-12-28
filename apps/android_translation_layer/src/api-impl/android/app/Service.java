@@ -3,6 +3,7 @@ package android.app;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.Intent;
+import android.content.pm.ServiceInfo;
 import android.os.IBinder;
 
 public abstract class Service extends ContextWrapper implements android.content.ComponentCallbacks2 {
@@ -54,6 +55,11 @@ public abstract class Service extends ContextWrapper implements android.content.
 	 * its window is closed, as an Android app's process keeps running for its foreground service */
 	private static int foreground_services = 0;
 	private volatile boolean foreground;
+	private int manifestForegroundTypes;
+	private volatile int foregroundType;
+
+	/** @hide Installed by ATLLoadedApp before the service receives onCreate. */
+	public final void atlSetManifestForegroundTypes(int types) { manifestForegroundTypes = types; }
 
 	/** @hide ActiveServices reports foreground state separately from the service type. */
 	public final boolean atlIsForeground() { return foreground; }
@@ -61,20 +67,25 @@ public abstract class Service extends ContextWrapper implements android.content.
 	/* AOSP Service.startForeground(): ActiveServices.setServiceForegroundInnerLocked() posts the notification
 	 * (ServiceRecord.postNotification()); a new id replaces the notification of the old one */
 	public final void startForeground(int id, Notification notification) {
+		startForeground(id, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MANIFEST);
+	}
+
+	public final void startForeground(int id, Notification notification, int foregroundServiceType) {
 		android.util.Log.d("Service", "startForeground(" + id + ", " + notification + ") called");
 		if (notification == null)
 			throw new IllegalArgumentException("null notification");
+		int type = foregroundServiceType == ServiceInfo.FOREGROUND_SERVICE_TYPE_MANIFEST
+		    ? manifestForegroundTypes : foregroundServiceType;
+		if ((type & ~manifestForegroundTypes) != 0)
+			throw new IllegalArgumentException("foregroundServiceType");
 		NotificationManager notificationManager = new NotificationManager();
 		if (foreground && notification_id != id)
 			notificationManager.cancel(notification_id);
 		this.notification_id = id;
 		notification.flags |= Notification.FLAG_FOREGROUND_SERVICE; // AOSP ActiveServices.setServiceForegroundInnerLocked()
 		notificationManager.notify(id, notification);
+		foregroundType = type;
 		setForeground(true);
-	}
-
-	public final void startForeground(int id, Notification notification, int foregroundServiceType) {
-		startForeground(id, notification);
 	}
 
 	@Deprecated
@@ -93,7 +104,7 @@ public abstract class Service extends ContextWrapper implements android.content.
 	}
 
 	public final int getForegroundServiceType() {
-		return 0;
+		return foreground ? foregroundType : ServiceInfo.FOREGROUND_SERVICE_TYPE_NONE;
 	}
 
 	private void setForeground(boolean foreground) {

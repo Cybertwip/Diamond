@@ -209,8 +209,16 @@ public class LauncherActivityInfo {
      * @hide
      */
     public boolean supportsMultiInstance() {
-        /* LauncherActivityInfoInternal.supportsMultiInstance(): the manifest property PROPERTY_SUPPORTS_MULTI_INSTANCE_SYSTEM_UI, which ATL does not parse per activity, so not declared */
-        return false;
+        String name = "android.window.PROPERTY_SUPPORTS_MULTI_INSTANCE_SYSTEM_UI";
+        try {
+            return mPm.getProperty(name, getComponentName()).getBoolean();
+        } catch (NameNotFoundException absent) {
+            try {
+                return mPm.getProperty(name, mActivityInfo.packageName).getBoolean();
+            } catch (NameNotFoundException undeclared) {
+                return false;
+            }
+        }
     }
 
     /**

@@ -56,7 +56,7 @@ import java.util.List;
     /**
      * Synchronized on mInfoLock
      */
-    private boolean mIsRegistered = false;
+    private volatile boolean mIsRegistered = false;
     private OnClientUpdateListener mOnClientUpdateListener;
     private PlaybackInfo mLastPlaybackInfo;
     private int mArtworkWidth = -1;
@@ -493,6 +493,27 @@ import java.util.List;
         if (l != null) {
             l.onClientChange(clearing);
         }
+    }
+
+    // Respect the session service's permission check. A rejected listener is
+    // never marked as registered, including when the initial lookup fails.
+    synchronized void startListeningToSessions() {
+        if (mIsRegistered) return;
+        ComponentName component = new ComponentName(mContext, mOnClientUpdateListener.getClass());
+        mSessionManager.addOnActiveSessionsChangedListener(mSessionListener, component, mEventHandler);
+        try {
+            mSessionListener.onActiveSessionsChanged(mSessionManager.getActiveSessions(component));
+            mIsRegistered = true;
+        } finally {
+            if (!mIsRegistered) mSessionManager.removeOnActiveSessionsChangedListener(mSessionListener);
+        }
+    }
+
+    synchronized void stopListeningToSessions() {
+        if (!mIsRegistered) return;
+        mIsRegistered = false;
+        mSessionManager.removeOnActiveSessionsChangedListener(mSessionListener);
+        updateController(null);
     }
 
     private void updateController(MediaController controller) {

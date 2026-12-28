@@ -12,6 +12,17 @@ package android.os;
 import junit.framework.TestCase;
 
 public class SystemPropertiesTest extends TestCase {
+	public void testSdkExtensionVersions() {
+		java.util.Map<Integer, Integer> versions = android.os.ext.SdkExtensions.getAllExtensionVersions();
+		assertTrue(versions.containsKey(Build.VERSION_CODES.R));
+		assertEquals(Build.VERSION.SDK_INT >= 33, versions.containsKey(android.os.ext.SdkExtensions.AD_SERVICES));
+		for (int release : versions.keySet())
+			assertEquals(versions.get(release).intValue(), android.os.ext.SdkExtensions.getExtensionVersion(release));
+		assertEquals(0, android.os.ext.SdkExtensions.getExtensionVersion(99999));
+		try { android.os.ext.SdkExtensions.getExtensionVersion(29); fail(); }
+		catch (IllegalArgumentException expected) {}
+		try { versions.clear(); fail(); } catch (UnsupportedOperationException expected) {}
+	}
 	public void testRuntimeAbi() {
 		assertEquals("armeabi-v7a", SystemProperties.abiForInstructionSet("arm"));
 		assertEquals("arm64-v8a", SystemProperties.abiForInstructionSet("arm64"));

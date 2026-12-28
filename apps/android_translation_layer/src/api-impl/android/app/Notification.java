@@ -50,16 +50,22 @@ public class Notification implements Parcelable {
 	@Override
 	public Notification clone() {
 		Notification that = new Notification();
+		cloneInto(that, true);
+		return that;
+	}
+
+	/** @hide Skip the expensive views and images for light listener updates. */
+	public void cloneInto(Notification that, boolean heavy) {
 		that.when = when;
-		that.largeIcon = largeIcon;
+		that.largeIcon = heavy ? largeIcon : null;
 		that.audioStreamType = audioStreamType;
 		that.icon = icon;
 		that.deleteIntent = deleteIntent;
 		that.tickerText = tickerText;
 		that.iconLevel = iconLevel;
-		that.bigContentView = bigContentView != null ? bigContentView.clone() : null;
-		that.contentView = contentView != null ? contentView.clone() : null;
-		that.headsUpContentView = headsUpContentView != null ? headsUpContentView.clone() : null;
+		that.bigContentView = heavy && bigContentView != null ? bigContentView.clone() : null;
+		that.contentView = heavy && contentView != null ? contentView.clone() : null;
+		that.headsUpContentView = heavy && headsUpContentView != null ? headsUpContentView.clone() : null;
 		that.vibrate = vibrate != null ? vibrate.clone() : null;
 		that.ledARGB = ledARGB;
 		that.ledOnMS = ledOnMS;
@@ -74,6 +80,7 @@ public class Notification implements Parcelable {
 		that.channelId = channelId;
 		that.text = text;
 		that.title = title;
+		that.actions = null;
 		if (actions != null) {
 			that.actions = new Action[actions.length];
 			for (int i = 0; i < actions.length; i++)
@@ -83,12 +90,16 @@ public class Notification implements Parcelable {
 		that.contentIntent = contentIntent;
 		that.iconPath = iconPath;
 		that.ongoing = ongoing;
-		that.style = style;
+		that.style = heavy ? style : null;
 		that.number = number;
 		that.color = color;
 		that.visibility = visibility;
 		that.fullScreenIntent = fullScreenIntent;
-		that.publicVersion = publicVersion != null ? publicVersion.clone() : null;
+		that.publicVersion = null;
+		if (publicVersion != null) {
+			that.publicVersion = new Notification();
+			publicVersion.cloneInto(that.publicVersion, heavy);
+		}
 		that.mGroupKey = mGroupKey;
 		that.mSortKey = mSortKey;
 		that.mGroupAlertBehavior = mGroupAlertBehavior;
@@ -96,13 +107,29 @@ public class Notification implements Parcelable {
 		that.mTimeout = mTimeout;
 		that.mShortcutId = mShortcutId;
 		that.mSettingsText = mSettingsText;
-		that.mLargeIcon = mLargeIcon;
+		that.mLargeIcon = heavy ? mLargeIcon : null;
 		that.mBubbleMetadata = mBubbleMetadata;
 		that.mAllowSystemGeneratedContextualActions = mAllowSystemGeneratedContextualActions;
 		that.mForegroundServiceBehavior = mForegroundServiceBehavior;
 		that.mLocusId = mLocusId;
 		that.mSmallIcon = mSmallIcon;
-		return that;
+		if (!heavy) that.lightenPayload();
+	}
+
+	/** @hide Drop view and image payloads from an archived notification. */
+	public final void lightenPayload() {
+		contentView = bigContentView = headsUpContentView = null;
+		largeIcon = null;
+		mLargeIcon = null;
+		style = null;
+		if (extras == null || extras.isEmpty()) return;
+		for (String key : extras.keySet().toArray(new String[0])) {
+			if (TvExtender.EXTRA_TV_EXTENDER.equals(key)) continue;
+			Object value = extras.get(key);
+			if (value instanceof Parcelable || value instanceof Parcelable[] ||
+			    value instanceof android.util.SparseArray || value instanceof ArrayList)
+				extras.remove(key);
+		}
 	}
 
 	/* AOSP Notification(Parcel) / readFromParcelImpl and writeToParcel: the public fields and those the
@@ -1578,9 +1605,10 @@ public class Notification implements Parcelable {
 			extras.putString(EXTRA_TEMPLATE, this.getClass().getName());
 		}
 
-		/* ATL: the body of the desktop notification, null for the content text */
+		/* A style with no expanded text can still supply a summary for a textless card. */
 		CharSequence desktopText() {
-			return null;
+			String text = mBuilder == null ? null : mBuilder.notification.text;
+			return TextUtils.isEmpty(text) ? mSummaryText : text;
 		}
 	}
 

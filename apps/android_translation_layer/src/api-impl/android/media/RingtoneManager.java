@@ -6,9 +6,13 @@ import android.database.Cursor;
 import android.database.MatrixCursor;
 import android.net.Uri;
 import android.provider.Settings;
+import android.provider.MediaStore;
+import android.content.res.AssetFileDescriptor;
+import java.io.FileNotFoundException;
+import java.util.ArrayList;
 
-/* AOSP media/java/android/media/RingtoneManager.java. ATL's media store holds no ringtones, so the
- * ringtone list is empty; getRingtone() opens the URI with a local player (see Ringtone). */
+/* ATLMediaContentProvider indexes ringtone, alarm and notification directories.
+ * Use the same base URI and row ID for listing, lookup and playback. */
 public class RingtoneManager {
 	public static final int TYPE_RINGTONE = 1;
 	public static final int TYPE_NOTIFICATION = 2;
@@ -31,7 +35,8 @@ public class RingtoneManager {
 	public static final int URI_COLUMN_INDEX = 2;
 
 	/* AOSP INTERNAL_COLUMNS/MEDIA_COLUMNS */
-	private static final String[] COLUMNS = {"_id", "title", "title", "title_key"};
+	private static final String[] COLUMNS = {"_id", "title", "uri", "title_key"};
+	private static final String[] PROJECTION = {"_id", "title", "title_key"};
 
 	private final Context mContext;
 	private int mType = TYPE_RINGTONE;
@@ -79,11 +84,33 @@ public class RingtoneManager {
 			mPreviousRingtone.stop();
 	}
 
-	/* AOSP getCursor(): the internal and media-store ringtones, which ATL has none of */
+	private void addRows(ArrayList<Object[]> rows, Uri collection, String selection) {
+		try (Cursor cursor = mContext.getContentResolver().query(collection, PROJECTION, selection, null, "title_key")) {
+			if (cursor == null) return;
+			while (cursor.moveToNext()) {
+				rows.add(new Object[]{cursor.getLong(0), cursor.getString(1), collection.toString(), cursor.getString(2)});
+			}
+		} catch (SecurityException denied) {
+			// The other collection may still be accessible.
+		}
+	}
+
 	public Cursor getCursor() {
-		if (mCursor != null && mCursor.requery())
-			return mCursor;
-		return mCursor = new MatrixCursor(COLUMNS);
+		if (mCursor != null && !mCursor.isClosed()) return mCursor;
+		ArrayList<String> filters = new ArrayList<>();
+		if ((mType & TYPE_RINGTONE) != 0) filters.add("is_ringtone=1");
+		if ((mType & TYPE_NOTIFICATION) != 0) filters.add("is_notification=1");
+		if ((mType & TYPE_ALARM) != 0) filters.add("is_alarm=1");
+		ArrayList<Object[]> rows = new ArrayList<>();
+		if (!filters.isEmpty()) {
+			String selection = "(" + String.join(" OR ", filters) + ")";
+			addRows(rows, MediaStore.Audio.Media.INTERNAL_CONTENT_URI, selection);
+			addRows(rows, MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, selection);
+			rows.sort((a, b) -> String.valueOf(a[3]).compareToIgnoreCase(String.valueOf(b[3])));
+		}
+		MatrixCursor cursor = new MatrixCursor(COLUMNS, rows.size());
+		for (Object[] row : rows) cursor.addRow(row);
+		return mCursor = cursor;
 	}
 
 	public Ringtone getRingtone(int position) {
@@ -95,7 +122,7 @@ public class RingtoneManager {
 
 	/* AOSP getRingtoneUri(): null when the cursor has no such row */
 	public Uri getRingtoneUri(int position) {
-		if (mCursor == null || !mCursor.moveToPosition(position))
+		if (!getCursor().moveToPosition(position))
 			return null;
 		return Uri.parse(mCursor.getString(URI_COLUMN_INDEX) + "/" + mCursor.getLong(ID_COLUMN_INDEX));
 	}
@@ -113,20 +140,17 @@ public class RingtoneManager {
 		return -1;
 	}
 
-	/* AOSP getRingtone(): a Ringtone whose local player is opened on the URI. AOSP returns null when the
-	 * URI can be played neither locally nor by the remote ringtone player; ATL lacks the remote player and
-	 * hands out the (silent) Ringtone instead, so callers keep the object they get on a device. */
 	public static Ringtone getRingtone(Context context, Uri uri) {
 		return getRingtone(context, uri, -1);
 	}
 
 	private static Ringtone getRingtone(Context context, Uri uri, int streamType) {
+		if (uri == null) return null;
 		Ringtone r = new Ringtone(context, true);
 		if (streamType >= 0)
 			r.setStreamType(streamType);
 		r.setUri(uri);
-		r.createLocalMediaPlayer();
-		return r;
+		return r.createLocalMediaPlayer() ? r : null;
 	}
 
 	/* AOSP getDefaultUri(): the symbolic Settings.System.DEFAULT_*_URI of the type, null for another type */
@@ -178,20 +202,74 @@ public class RingtoneManager {
 		String uriString = Settings.System.getString(context.getContentResolver(), setting);
 		return uriString != null ? Uri.parse(uriString) : null;
 	}
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public static void setActualDefaultRingtoneUri(android.content.Context arg0, int arg1, android.net.Uri arg2) {  }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public boolean getIncludeDrm() { return false; }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public static android.net.Uri getValidRingtoneUri(android.content.Context arg0) { return null; }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public boolean hasHapticChannels(int arg0) { return false; }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public static boolean hasHapticChannels(android.content.Context arg0, android.net.Uri arg1) { return false; }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public static boolean hasHapticChannels(android.net.Uri arg0) { return false; }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public static android.content.res.AssetFileDescriptor openDefaultRingtoneUri(android.content.Context arg0, android.net.Uri arg1) throws java.io.FileNotFoundException { return null; }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public void setIncludeDrm(boolean arg0) {  }
+
+	public static void setActualDefaultRingtoneUri(Context context, int type, Uri uri) {
+		String setting = getSettingForType(type);
+		if (setting == null) return;
+		if (uri != null) {
+			String mime = context.getContentResolver().getType(uri);
+			if (mime == null || !(mime.startsWith("audio/") || mime.startsWith("video/")
+			    || mime.equals("application/ogg") || mime.equals("application/x-flac") || mime.equals("application/mp4")))
+				return;
+		}
+		// Preserve Settings' WRITE_SETTINGS gate, including when choosing silence.
+		Settings.System.putString(context.getContentResolver(), setting, uri == null ? null : uri.toString());
+	}
+
+	@Deprecated public boolean getIncludeDrm() { return false; }
+	@Deprecated public void setIncludeDrm(boolean include) {
+		if (include) android.util.Log.w("RingtoneManager", "setIncludeDrm no longer supported");
+	}
+
+	public static Uri getValidRingtoneUri(Context context) {
+		for (Uri uri : new Uri[]{MediaStore.Audio.Media.INTERNAL_CONTENT_URI, MediaStore.Audio.Media.EXTERNAL_CONTENT_URI}) {
+			try (Cursor cursor = context.getContentResolver().query(uri, new String[]{"_id"}, "is_ringtone=1", null, "title_key")) {
+				if (cursor != null && cursor.moveToFirst())
+					return android.content.ContentUris.withAppendedId(uri, cursor.getLong(0));
+			} catch (SecurityException denied) {
+				// One volume may still be accessible.
+			}
+		}
+		return null;
+	}
+
+	public boolean hasHapticChannels(int position) {
+		Uri uri = getRingtoneUri(position);
+		return uri != null && hasHapticChannels(mContext, uri);
+	}
+
+	public static boolean hasHapticChannels(Context context, Uri uri) {
+		java.util.Objects.requireNonNull(uri);
+		MediaExtractor extractor = new MediaExtractor();
+		try {
+			extractor.setDataSource(context, uri, null);
+			for (int i = 0; i < extractor.getTrackCount(); i++)
+				if (extractor.getTrackFormat(i).getInteger(MediaFormat.KEY_HAPTIC_CHANNEL_COUNT, 0) > 0)
+					return true;
+			return false;
+		} catch (java.io.IOException | SecurityException | IllegalArgumentException unavailable) {
+			return false;
+		} finally {
+			extractor.release();
+		}
+	}
+
+	@Deprecated public static boolean hasHapticChannels(Uri uri) {
+		return hasHapticChannels(android.app.ActivityThread.currentApplication(), uri);
+	}
+
+	public static AssetFileDescriptor openDefaultRingtoneUri(Context context, Uri uri) throws FileNotFoundException {
+		int type = getDefaultType(uri);
+		if (type == -1) return null;
+		Uri cache = Settings.System.getUriFor(getSettingForType(type) + "_cache");
+		AssetFileDescriptor cached;
+		try {
+			cached = context.getContentResolver().openAssetFileDescriptor(cache, "r");
+			if (cached != null) return cached;
+		} catch (FileNotFoundException missing) {
+			// A desktop install may have a media provider but no settings cache provider.
+		}
+		Uri actual = getActualDefaultRingtoneUri(context, type);
+		return actual == null || isDefault(actual) ? null : context.getContentResolver().openAssetFileDescriptor(actual, "r");
+	}
 }

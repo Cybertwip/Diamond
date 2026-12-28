@@ -88,6 +88,50 @@ public class PowerStateTest extends TestCase {
 		Files.write(new File(dir, key).toPath(), (value + "\n").getBytes("UTF-8"));
 	}
 
+	public void testThermalSensorsAndStatusDelivery() throws Exception {
+		File root = Files.createTempDirectory("thermal").toFile();
+		File zone = new File(root, "thermal_zone0");
+		try {
+			assertTrue(zone.mkdir());
+			put(zone, "type", "cpu");
+			put(zone, "trip_point_0_type", "passive");
+			put(zone, "trip_point_0_temp", "35000");
+			put(zone, "trip_point_1_type", "hot");
+			put(zone, "trip_point_1_temp", "50000");
+			put(zone, "temp", "38000");
+			ThermalState sensors = new ThermalState(root);
+			assertEquals(PowerManager.THERMAL_STATUS_LIGHT, sensors.sample(0).status);
+			assertTrue(Float.isNaN(sensors.sample(0).forecast(0)));
+			assertTrue(sensors.sample(0).thresholds().isEmpty());
+			put(zone, "type", "skin");
+			assertEquals(0.6f, sensors.sample(30000).forecast(10), 0.001f);
+			put(zone, "temp", "39000");
+			assertEquals(0.6f, sensors.sample(30005).forecast(0), 0.001f);
+			sensors.sample(31000);
+			put(zone, "temp", "40000");
+			assertEquals(1.0f, sensors.sample(32000).forecast(10), 0.001f);
+			put(zone, "temp", "unavailable");
+			assertTrue(Float.isNaN(sensors.sample(33000).forecast(0)));
+			put(zone, "temp", "50000");
+			PowerManager manager = new PowerManager(new ThermalState(root));
+			assertEquals(1f, manager.getThermalHeadroom(0), 0f);
+			LinkedBlockingQueue<Integer> statuses = new LinkedBlockingQueue<>();
+			PowerManager.OnThermalStatusChangedListener listener = statuses::add;
+			manager.addThermalStatusListener(Runnable::run, listener);
+			try {
+				assertEquals(Integer.valueOf(PowerManager.THERMAL_STATUS_SEVERE), statuses.poll());
+				try { manager.addThermalStatusListener(Runnable::run, listener); fail(); }
+				catch (IllegalArgumentException expected) {}
+				put(zone, "temp", "27000");
+				assertEquals(Integer.valueOf(PowerManager.THERMAL_STATUS_NONE), statuses.poll(8, TimeUnit.SECONDS));
+			} finally { manager.removeThermalStatusListener(listener); }
+		} finally {
+			for (File entry : zone.listFiles()) entry.delete();
+			zone.delete();
+			root.delete();
+		}
+	}
+
 	public void testOnlySystemSupplyAndLinuxUnits() throws Exception {
 		File root = Files.createTempDirectory("power").toFile();
 		File pad = new File(root, "controller"), bat = new File(root, "BAT0");

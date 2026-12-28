@@ -1,6 +1,7 @@
 package android.content.pm;
 
 import android.app.Activity;
+import android.app.AppOpsManager;
 import android.atl.ATLLoadedApp;
 import android.content.ContentResolver;
 import android.content.Context;
@@ -16,6 +17,8 @@ import android.os.storage.StorageManager;
 import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
+import android.util.ArrayMap;
+import android.util.ArraySet;
 import android.util.Slog;
 import android.util.SparseArray;
 import java.io.BufferedReader;
@@ -28,9 +31,13 @@ import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Random;
+import java.util.Set;
+import java.util.concurrent.Executor;
 
 /* AOSP core/java/android/content/pm/PackageInstaller.java (android14-release): the public API an app store uses
  * (sessions, splits, commit with status to an IntentSender, session callbacks).
@@ -132,6 +139,13 @@ public class PackageInstaller {
 			info.originatingUid = params.originatingUid;
 			info.referrerUri = params.referrerUri;
 			info.installReason = params.installReason;
+			info.installScenario = params.installScenario;
+			info.installFlags = params.installFlags;
+			info.grantedRuntimePermissions = params.getLegacyGrantedRuntimePermissions();
+			info.whitelistedRestrictedPermissions = params.whitelistedRestrictedPermissions == null
+			    ? null : new ArrayList<>(params.whitelistedRestrictedPermissions);
+			info.autoRevokePermissionsMode = params.autoRevokePermissionsMode;
+			info.isMultiPackage = params.isMultiPackage;
 			info.packageSource = params.packageSource;
 			info.requireUserAction = params.requireUserAction;
 			return info;
@@ -139,12 +153,14 @@ public class PackageInstaller {
 	}
 
 	private static final class CallbackDelegate {
+		final LauncherApps launcher;
 		final SessionCallback callback;
-		final Handler handler;
+		final Executor executor;
 
-		CallbackDelegate(SessionCallback callback, Handler handler) {
-			this.callback = callback;
-			this.handler = handler;
+		CallbackDelegate(LauncherApps launcher, SessionCallback callback, Executor executor) {
+			this.launcher = launcher;
+			this.callback = Objects.requireNonNull(callback);
+			this.executor = Objects.requireNonNull(executor);
 		}
 	}
 
@@ -165,13 +181,13 @@ public class PackageInstaller {
 		synchronized (sCallbacks) {
 			delegates = new ArrayList<>(sCallbacks);
 		}
-		for (final CallbackDelegate d : delegates) {
-			d.handler.post(new Runnable() {
-				@Override
-				public void run() {
-					call.call(d.callback);
-				}
-			});
+		for (CallbackDelegate d : delegates) {
+			try {
+				d.executor.execute(() -> call.call(d.callback));
+			} catch (RuntimeException e) {
+				// A rejected callback must not interrupt creation or cleanup of a session.
+				Slog.w(TAG, "Session callback failed", e);
+			}
 		}
 	}
 
@@ -182,8 +198,13 @@ public class PackageInstaller {
 	}
 
 	public int createSession(SessionParams params) throws IOException {
-		if (params.mode != SessionParams.MODE_FULL_INSTALL && params.mode != SessionParams.MODE_INHERIT_EXISTING)
-			throw new IllegalArgumentException("Invalid install mode: " + params.mode);
+		SessionParams snapshot = params.copy();
+		// The launcher accepts a single package with its splits. Reject an unsupported
+		// atomic parent before allocating an id or creating a staging directory.
+		if (snapshot.isMultiPackage)
+			throw new UnsupportedOperationException("multi-package sessions are not supported");
+		if (snapshot.mode != SessionParams.MODE_FULL_INSTALL && snapshot.mode != SessionParams.MODE_INHERIT_EXISTING)
+			throw new IllegalArgumentException("Invalid install mode: " + snapshot.mode);
 		final int sessionId;
 		SessionState state;
 		synchronized (sSessions) {
@@ -196,7 +217,7 @@ public class PackageInstaller {
 			File stageDir = new File(new File(appContext().getCacheDir(), "atl_install_sessions"), "vmdl" + sessionId + ".tmp");
 			if (!stageDir.mkdirs() && !stageDir.isDirectory())
 				throw new IOException("Failed to create session directory " + stageDir);
-			state = new SessionState(sessionId, params.copy(), stageDir, mInstallerPackageName);
+			state = new SessionState(sessionId, snapshot, stageDir, mInstallerPackageName);
 			sSessions.put(sessionId, state);
 		}
 		notifyCallbacks(new CallbackCall() {
@@ -246,15 +267,22 @@ public class PackageInstaller {
 	}
 
 	public void updateSessionAppIcon(int sessionId, Bitmap appIcon) {
-		SessionState state = session(sessionId);
-		if (state != null)
+		synchronized (sSessions) {
+			SessionState state = sSessions.get(sessionId);
+			if (state == null) return;
 			state.params.appIcon = appIcon;
+		}
+		notifyCallbacks(cb -> cb.onBadgingChanged(sessionId));
 	}
 
 	public void updateSessionAppLabel(int sessionId, CharSequence appLabel) {
-		SessionState state = session(sessionId);
-		if (state != null)
-			state.params.appLabel = appLabel != null ? appLabel.toString() : null;
+		String label = appLabel != null ? appLabel.toString() : null;
+		synchronized (sSessions) {
+			SessionState state = sSessions.get(sessionId);
+			if (state == null) return;
+			state.params.appLabel = label;
+		}
+		notifyCallbacks(cb -> cb.onBadgingChanged(sessionId));
 	}
 
 	public void registerSessionCallback(SessionCallback callback) {
@@ -262,15 +290,24 @@ public class PackageInstaller {
 	}
 
 	public void registerSessionCallback(SessionCallback callback, Handler handler) {
+		Handler target = handler != null ? handler : new Handler(Looper.getMainLooper());
+		registerSessionCallback(null, callback, target::post);
+	}
+
+	static void registerSessionCallback(LauncherApps launcher, SessionCallback callback, Executor executor) {
 		synchronized (sCallbacks) {
-			sCallbacks.add(new CallbackDelegate(callback, handler != null ? handler : new Handler(Looper.getMainLooper())));
+			sCallbacks.add(new CallbackDelegate(launcher, callback, executor));
 		}
 	}
 
 	public void unregisterSessionCallback(SessionCallback callback) {
+		unregisterSessionCallback(null, callback);
+	}
+
+	static void unregisterSessionCallback(LauncherApps launcher, SessionCallback callback) {
 		synchronized (sCallbacks) {
 			for (int i = sCallbacks.size() - 1; i >= 0; i--)
-				if (sCallbacks.get(i).callback == callback)
+				if (sCallbacks.get(i).launcher == launcher && sCallbacks.get(i).callback == callback)
 					sCallbacks.remove(i);
 		}
 	}
@@ -823,10 +860,15 @@ public class PackageInstaller {
 		public static final int USER_ACTION_UNSPECIFIED = 0;
 		public static final int USER_ACTION_REQUIRED = 1;
 		public static final int USER_ACTION_NOT_REQUIRED = 2;
+		public static final int PERMISSION_STATE_DEFAULT = 0;
+		public static final int PERMISSION_STATE_GRANTED = 1;
+		public static final int PERMISSION_STATE_DENIED = 2;
+		public static final Set<String> RESTRICTED_PERMISSIONS_ALL = new ArraySet<>();
 
 		public int mode = MODE_INVALID;
 		public int installLocation = PackageInfo.INSTALL_LOCATION_INTERNAL_ONLY;
 		public int installReason = PackageManager.INSTALL_REASON_UNKNOWN;
+		public int installScenario = PackageManager.INSTALL_SCENARIO_DEFAULT;
 		public long sizeBytes = -1;
 		public String appPackageName;
 		public Bitmap appIcon;
@@ -839,7 +881,13 @@ public class PackageInstaller {
 		public int requireUserAction = USER_ACTION_UNSPECIFIED;
 		public boolean requestUpdateOwnership;
 		public boolean applicationEnabledSettingPersistent;
-		public int installFlags;
+		public int installFlags = PackageManager.INSTALL_ALL_WHITELIST_RESTRICTED_PERMISSIONS;
+		public boolean isMultiPackage;
+		// Store installer requests for SessionInfo. ATL's launcher always asks for
+		// confirmation and does not grant permissions on behalf of an installer.
+		private final ArrayMap<String, Integer> mPermissionStates = new ArrayMap<>();
+		public List<String> whitelistedRestrictedPermissions;
+		public int autoRevokePermissionsMode = AppOpsManager.MODE_DEFAULT;
 
 		public SessionParams(int mode) {
 			this.mode = mode;
@@ -849,6 +897,7 @@ public class PackageInstaller {
 			SessionParams p = new SessionParams(mode);
 			p.installLocation = installLocation;
 			p.installReason = installReason;
+			p.installScenario = installScenario;
 			p.sizeBytes = sizeBytes;
 			p.appPackageName = appPackageName;
 			p.appIcon = appIcon;
@@ -862,6 +911,11 @@ public class PackageInstaller {
 			p.requestUpdateOwnership = requestUpdateOwnership;
 			p.applicationEnabledSettingPersistent = applicationEnabledSettingPersistent;
 			p.installFlags = installFlags;
+			p.isMultiPackage = isMultiPackage;
+			p.mPermissionStates.putAll(mPermissionStates);
+			p.whitelistedRestrictedPermissions = whitelistedRestrictedPermissions == null
+			    ? null : new ArrayList<>(whitelistedRestrictedPermissions);
+			p.autoRevokePermissionsMode = autoRevokePermissionsMode;
 			return p;
 		}
 
@@ -884,14 +938,61 @@ public class PackageInstaller {
 		}
 		public void setRequestUpdateOwnership(boolean enable) { this.requestUpdateOwnership = enable; }
 		public void setApplicationEnabledSettingPersistent() { this.applicationEnabledSettingPersistent = true; }
-		public void setInstallScenario(int installScenario) {}
-		public void setDontKillApp(boolean dontKillApp) {}
-		public void setGrantedRuntimePermissions(String[] permissions) {}
-		public void setWhitelistedRestrictedPermissions(java.util.Set<String> permissions) {}
-		public void setAutoRevokePermissionsMode(boolean shouldAutoRevoke) {}
-		public void setMultiPackage() {
-			throw new UnsupportedOperationException("multi-package sessions are not supported");
+		public void setInstallScenario(int installScenario) { this.installScenario = installScenario; }
+		public void setDontKillApp(boolean dontKillApp) {
+			if (dontKillApp) installFlags |= PackageManager.INSTALL_DONT_KILL_APP;
+			else installFlags &= ~PackageManager.INSTALL_DONT_KILL_APP;
 		}
+		@Deprecated
+		public void setGrantedRuntimePermissions(String[] permissions) {
+			if (permissions == null) {
+				installFlags |= PackageManager.INSTALL_GRANT_ALL_REQUESTED_PERMISSIONS;
+				mPermissionStates.clear();
+			} else {
+				installFlags &= ~PackageManager.INSTALL_GRANT_ALL_REQUESTED_PERMISSIONS;
+				for (String permission : permissions)
+					setPermissionState(permission, PERMISSION_STATE_GRANTED);
+			}
+		}
+		public SessionParams setPermissionState(String name, int state) {
+			if (name == null || name.isEmpty()) throw new IllegalArgumentException();
+			switch (state) {
+				case PERMISSION_STATE_DEFAULT:
+					mPermissionStates.remove(name);
+					break;
+				case PERMISSION_STATE_GRANTED:
+				case PERMISSION_STATE_DENIED:
+					mPermissionStates.put(name, state);
+					break;
+				default:
+					throw new IllegalArgumentException();
+			}
+			return this;
+		}
+		/** @hide */
+		public ArrayMap<String, Integer> getPermissionStates() { return mPermissionStates; }
+		/** @hide */
+		public String[] getLegacyGrantedRuntimePermissions() {
+			if ((installFlags & PackageManager.INSTALL_GRANT_ALL_REQUESTED_PERMISSIONS) != 0) return null;
+			List<String> granted = new ArrayList<>();
+			for (int i = 0; i < mPermissionStates.size(); i++)
+				if (mPermissionStates.valueAt(i) == PERMISSION_STATE_GRANTED)
+					granted.add(mPermissionStates.keyAt(i));
+			return granted.toArray(new String[0]);
+		}
+		public void setWhitelistedRestrictedPermissions(Set<String> permissions) {
+			if (permissions == RESTRICTED_PERMISSIONS_ALL) {
+				installFlags |= PackageManager.INSTALL_ALL_WHITELIST_RESTRICTED_PERMISSIONS;
+				whitelistedRestrictedPermissions = null;
+			} else {
+				installFlags &= ~PackageManager.INSTALL_ALL_WHITELIST_RESTRICTED_PERMISSIONS;
+				whitelistedRestrictedPermissions = permissions == null ? null : new ArrayList<>(permissions);
+			}
+		}
+		public void setAutoRevokePermissionsMode(boolean shouldAutoRevoke) {
+			autoRevokePermissionsMode = shouldAutoRevoke ? AppOpsManager.MODE_ALLOWED : AppOpsManager.MODE_IGNORED;
+		}
+		public void setMultiPackage() { isMultiPackage = true; }
 	}
 
 	public static class SessionInfo {
@@ -912,6 +1013,12 @@ public class PackageInstaller {
 		public int originatingUid;
 		public Uri referrerUri;
 		public int installReason;
+		public int installScenario;
+		public int installFlags;
+		public String[] grantedRuntimePermissions;
+		public List<String> whitelistedRestrictedPermissions;
+		public int autoRevokePermissionsMode = AppOpsManager.MODE_DEFAULT;
+		public boolean isMultiPackage;
 		public int packageSource;
 		public int requireUserAction;
 		public boolean isStaged;
@@ -944,7 +1051,17 @@ public class PackageInstaller {
 		public int getOriginatingUid() { return originatingUid; }
 		public Uri getReferrerUri() { return referrerUri; }
 		public int getInstallReason() { return installReason; }
-		public boolean isMultiPackage() { return false; }
+		public int getPackageSource() { return packageSource; }
+		public boolean getDontKillApp() { return (installFlags & PackageManager.INSTALL_DONT_KILL_APP) != 0; }
+		public String[] getGrantedRuntimePermissions() { return grantedRuntimePermissions; }
+		public Set<String> getWhitelistedRestrictedPermissions() {
+			if ((installFlags & PackageManager.INSTALL_ALL_WHITELIST_RESTRICTED_PERMISSIONS) != 0)
+				return SessionParams.RESTRICTED_PERMISSIONS_ALL;
+			return whitelistedRestrictedPermissions == null ? Collections.emptySet()
+			    : new ArraySet<>(whitelistedRestrictedPermissions);
+		}
+		public int getAutoRevokePermissionsMode() { return autoRevokePermissionsMode; }
+		public boolean isMultiPackage() { return isMultiPackage; }
 		public boolean isStaged() { return isStaged; }
 		public boolean isCommitted() { return sealed; }
 		public boolean hasParentSessionId() { return parentSessionId != INVALID_ID; }

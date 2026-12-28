@@ -96,6 +96,8 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
 		setClipChildren(a.getBoolean(com.android.internal.R.styleable.ViewGroup_clipChildren, true));
 		/* AOSP ViewGroup.initFromAttributes(): android:layoutAnimation */
 		int layoutAnimationId = a.getResourceId(com.android.internal.R.styleable.ViewGroup_layoutAnimation, -1);
+		if (a.getBoolean(com.android.internal.R.styleable.ViewGroup_animateLayoutChanges, false))
+			setLayoutTransition(new LayoutTransition());
 		if (layoutAnimationId > 0)
 			setLayoutAnimation(android.view.animation.AnimationUtils.loadLayoutAnimation(context, layoutAnimationId));
 		a.recycle();
@@ -167,6 +169,7 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
 	/* like AOSP: the children first */
 	@Override
 	void dispatchDetachedFromWindow() {
+		if (transition != null) transition.cancel();
 		for (int i = 0; i < children.size(); i++)
 			children.get(i).dispatchDetachedFromWindow();
 		super.dispatchDetachedFromWindow();
@@ -184,11 +187,13 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
 	public void onViewRemoved(View view) {}
 
 	protected void addViewInternal(View child, int index, LayoutParams params, boolean callOnViewAdded) {
-		if (child.parent == this)
-			return;
+		// Finish an interrupted removal before testing the child's old parent.
+		if (transition != null) transition.cancel(LayoutTransition.DISAPPEARING);
+		if (child.parent == this) return;
 		if (!checkLayoutParams(params))
 			params = generateLayoutParams(params);
 
+		if (transition != null) transition.addChild(this, child);
 		child.parent = this;
 		if (child.hasTransientState()) {
 			childHasTransientStateChanged(child, true);
@@ -512,9 +517,16 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
 		return handled;
 	}
 
-	/* AOSP's ViewGroup.onInterceptHoverEvent(), without the scroll bar thumb (not implemented) */
+	/* Let a mouse reveal the scroll thumb even when hovering a child. */
 	@Export
 	public boolean onInterceptHoverEvent(MotionEvent event) {
+		if (!event.isFromSource(InputDevice.SOURCE_MOUSE)) return false;
+		int action = event.getActionMasked();
+		if ((action == MotionEvent.ACTION_HOVER_MOVE || action == MotionEvent.ACTION_HOVER_ENTER)
+				&& isOnScrollbarThumb(event.getX(), event.getY())) {
+			awakenScrollBars();
+			return true;
+		}
 		return false;
 	}
 
@@ -598,6 +610,7 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
 	@Export
 	@Override
 	public boolean dispatchTouchEvent(MotionEvent event) {
+		if (routeCapturedMouse(event)) return true;
 		int action = event.getActionMasked();
 		if (action == MotionEvent.ACTION_DOWN) {
 			if (touchTarget != null) {
@@ -623,7 +636,7 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
 		} else if (!intercepting_touch && action == MotionEvent.ACTION_DOWN) {
 			// Find a child that handles the gesture, trying siblings front to back.
 			for (int i = children.size() - 1; i >= 0; i--) {
-				View child = children.get(i);
+				View child = children.get(mChildrenDrawingOrderEnabled ? getChildDrawingOrder(i) : i);
 				if (!isTouchPointInView(event.getX(), event.getY(), child))
 					continue;
 				handled = dispatchTransformedTouchEvent(event, false, child);
@@ -635,7 +648,7 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
 		}
 
 		if (touchTarget == null)
-			handled = super.dispatchTouchEvent(event);
+			handled = onTouchEventInternal(event, false);
 
 		if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
 			touchTarget = null;
@@ -676,11 +689,12 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
 			child.parent = null;
 		}
 		children.remove(index);
-		gtk(() -> native_removeView(widget, child.gtkWidget()));
+		// Keep the native child drawn in its old slot until the fade completes.
+		if (!child.layoutDisappearing) gtk(() -> native_removeView(widget, child.gtkWidget()));
 	}
 
 	/* AOSP ViewGroup.removeView() ... removeAllViewsInLayout(); without what ATL has no counterpart for (the
-	 * LayoutTransition, the focus bookkeeping of mFocused/mDefaultFocus, touch and hover targets, disappearing
+	 * focus bookkeeping of mFocused/mDefaultFocus, touch and hover targets, disappearing
 	 * views and transient state, accessibility) */
 	public void removeView(View view) {
 		if (removeViewInternal(view)) {
@@ -719,6 +733,7 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
 	}
 
 	private void removeViewInternal(int index, View view) {
+		if (transition != null) transition.removeChild(this, view);
 		/* AOSP ViewGroup.removeViewInternal(): a transitioning view stays attached until endViewTransition()
 		 * (the view animation half of that check is not taken over; ATL detaches animated views at once) */
 		if (mTransitioningViews != null && mTransitioningViews.contains(view)) {
@@ -742,6 +757,7 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
 
 		for (int i = start; i < end; i++) {
 			final View view = children.get(i);
+			if (transition != null) transition.removeChild(this, view);
 
 			if (mTransitioningViews != null && mTransitioningViews.contains(view)) {
 				addDisappearingView(view);
@@ -771,6 +787,7 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
 
 		for (int i = count - 1; i >= 0; i--) {
 			final View view = children.get(i);
+			if (transition != null) transition.removeChild(this, view);
 
 			if (mTransitioningViews != null && mTransitioningViews.contains(view)) {
 				addDisappearingView(view);
@@ -987,8 +1004,6 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
 	}
 
 	public LayoutTransition getLayoutTransition() {
-		if (transition == null)
-			transition = new LayoutTransition();
 		return transition;
 	}
 
@@ -1485,8 +1500,8 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
 	}
 
 	private ArrayList<View> mTransitioningViews;
-	/* AOSP keeps the disappearing views drawn; ATL removes the GTK widget at once in removeFromArray(), so this
-	 * list only carries the attach/parent state from removal until endViewTransition() */
+	/* A removed child stays attached until the transition ends. A child hidden
+	 * through setVisibility remains in children throughout its fade. */
 	private ArrayList<View> mDisappearingChildren;
 
 	private void addDisappearingView(View v) {
@@ -1506,14 +1521,12 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
 		}
 	}
 
-	/* AOSP ViewGroup.endViewTransition(); mVisibilityChangingChildren (LayoutTransition.hideChild) is not
-	 * taken over, ATL's onChildVisibilityChanged() does not add to the disappearing views */
 	public void endViewTransition(View view) {
 		if (mTransitioningViews != null) {
 			mTransitioningViews.remove(view);
 			final ArrayList<View> disappearingChildren = mDisappearingChildren;
-			if (disappearingChildren != null && disappearingChildren.contains(view)) {
-				disappearingChildren.remove(view);
+			if (disappearingChildren != null && disappearingChildren.remove(view)) {
+				if (view.layoutDisappearing) gtk(() -> native_removeView(widget, view.gtkWidget()));
 				view.dispatchDetachedFromWindow();
 				if (view.parent != null) {
 					view.parent = null;
@@ -1527,7 +1540,13 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
 		return new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
 	}
 
-	public void focusableViewAvailable(View v) {}
+	public void focusableViewAvailable(View v) {
+		if (parent == null || getVisibility() != VISIBLE || getDescendantFocusability() == FOCUS_BLOCK_DESCENDANTS
+				|| (!isFocusableInTouchMode() && shouldBlockFocusForTouchscreen())
+				|| (isFocused() && getDescendantFocusability() != FOCUS_AFTER_DESCENDANTS)) return;
+		if (parent instanceof ViewGroup) ((ViewGroup)parent).focusableViewAvailable(v);
+		else if (!hasFocus() && !isInTouchMode()) v.requestFocus();
+	}
 
 	@Override
 	public void setGravity(int gravity) {
@@ -1541,8 +1560,13 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
 	}
 
 	public void requestDisallowInterceptTouchEvent(boolean disallowIntercept) {
-		for (ViewGroup iter = this; iter != null; iter = iter.parent instanceof ViewGroup ? (ViewGroup)iter.parent : null)
-			iter.disallowIntercept = disallowIntercept;
+		ViewParent next = this;
+		while (next instanceof ViewGroup) {
+			ViewGroup group = (ViewGroup)next;
+			group.disallowIntercept = disallowIntercept;
+			next = group.parent;
+		}
+		if (next != null) next.requestDisallowInterceptTouchEvent(disallowIntercept);
 	}
 
 	@Override
@@ -1712,8 +1736,52 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
 		return null;
 	}
 
-	public void setLayoutTransition(LayoutTransition transition) {
-		this.transition = transition;
+	private LayoutTransition.TransitionListener transitionListener;
+	private boolean layoutDeferred;
+
+	public void setLayoutTransition(LayoutTransition next) {
+		if (transition != null) {
+			LayoutTransition old = transition;
+			old.cancel();
+			old.removeTransitionListener(transitionListener);
+		}
+		transition = next;
+		if (next == null) return;
+		if (transitionListener == null) transitionListener = new LayoutTransition.TransitionListener() {
+			@Override public void startTransition(LayoutTransition source, ViewGroup container, View child, int type) {
+				if (container != ViewGroup.this || type != LayoutTransition.DISAPPEARING) return;
+				if (child.parent == container && !child.layoutDisappearing) {
+					child.layoutDisappearing = true;
+					startViewTransition(child);
+				}
+			}
+
+			@Override public void endTransition(LayoutTransition source, ViewGroup container, View child, int type) {
+				if (layoutDeferred && !source.isChangingLayout()) {
+					layoutDeferred = false;
+					requestLayout();
+				}
+				if (container == ViewGroup.this && type == LayoutTransition.DISAPPEARING && child.layoutDisappearing) {
+					endViewTransition(child);
+					child.finishLayoutDisappearance();
+				}
+			}
+		};
+		next.addTransitionListener(transitionListener);
+	}
+
+	/** @hide */
+	protected void onChildVisibilityChanged(View child, int oldVisibility, int newVisibility) {
+		if (transition == null) return;
+		if (newVisibility == VISIBLE)
+			transition.showChild(this, child, oldVisibility);
+		else if (oldVisibility == VISIBLE)
+			transition.hideChild(this, child, newVisibility);
+	}
+
+	// Native GTK roots enter through View.layoutInternal() without calling layout().
+	final void captureLayoutTransition() {
+		if (transition != null) transition.layoutChange(this);
 	}
 
 	public boolean drawChild(Canvas canvas, View child, long drawingTime) {
@@ -2098,6 +2166,7 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
 
 	@Override
 	public void onDescendantInvalidated(View child, View target) {
+		mPrivateFlags |= PFLAG_DIRTY;
 		// Let each parent handle its coordinate space and decide whether to
 		// propagate. Walking all parents in View bypassed overrides.
 		if (parent != null)
@@ -2131,7 +2200,7 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
 
 	/* API 29; children are drawn in the order of their index */
 	public final int getChildDrawingOrder(int drawingPosition) {
-		return drawingPosition;
+		return getChildDrawingOrder(getChildCount(), drawingPosition);
 	}
 
 	/* ---- AOSP ViewGroup members that apps call and override and that ATL had no counterpart for ---- */
@@ -2249,17 +2318,13 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
 	/* AOSP ViewGroup.showContextMenuForChild(View, float, float) without the coordinates flag (ATL has no context menu position) */
 	@Override
 	public boolean showContextMenuForChild(View originalView, float x, float y) {
-		if (showContextMenuForChild(originalView)) {
-			return true;
-		}
 		return parent != null && parent.showContextMenuForChild(originalView, x, y);
 	}
 
-	/* AOSP ViewGroup.onInterceptTouchEvent(MotionEvent): only a mouse press on a scroll bar thumb is intercepted;
-	 * ATL draws no draggable scroll bar thumbs, so the answer is always false */
+	/* The default group intercepts only a scrollbar thumb press. */
 	@Override
 	public boolean onInterceptTouchEvent(MotionEvent event) {
-		return false;
+		return super.onInterceptTouchEvent(event);
 	}
 
 	/* AOSP ViewGroup.startActionModeForChild(View, ActionMode.Callback): the typed call with TYPE_PRIMARY */
@@ -2318,8 +2383,37 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
 		}
 	}
 
+	@Override public void dispatchWindowInsetsAnimationPrepare(WindowInsetsAnimation animation) {
+		super.dispatchWindowInsetsAnimationPrepare(animation);
+		if (!stopsInsetsAnimation())
+			for (View child : children) child.dispatchWindowInsetsAnimationPrepare(animation);
+	}
+
+	@Override public WindowInsetsAnimation.Bounds dispatchWindowInsetsAnimationStart(WindowInsetsAnimation animation,
+			WindowInsetsAnimation.Bounds bounds) {
+		WindowInsetsAnimation.Bounds result = super.dispatchWindowInsetsAnimationStart(animation, bounds);
+		if (!stopsInsetsAnimation())
+			for (View child : children) child.dispatchWindowInsetsAnimationStart(animation, result);
+		return result;
+	}
+
+	@Override public WindowInsets dispatchWindowInsetsAnimationProgress(WindowInsets insets,
+			java.util.List<WindowInsetsAnimation> running) {
+		WindowInsets result = super.dispatchWindowInsetsAnimationProgress(insets, running);
+		if (!stopsInsetsAnimation())
+			for (View child : children) child.dispatchWindowInsetsAnimationProgress(result, running);
+		return result;
+	}
+
+	@Override public void dispatchWindowInsetsAnimationEnd(WindowInsetsAnimation animation) {
+		super.dispatchWindowInsetsAnimationEnd(animation);
+		if (!stopsInsetsAnimation())
+			for (View child : children) child.dispatchWindowInsetsAnimationEnd(animation);
+	}
+
 	@Override
 	public void dispatchWindowVisibilityChanged(int visibility) {
+		if (transition != null && visibility != VISIBLE) transition.cancel();
 		super.dispatchWindowVisibilityChanged(visibility);
 		for (View child : children) {
 			child.dispatchWindowVisibilityChanged(visibility);
@@ -2578,6 +2672,13 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
 
 	@Override
 	public void layout(int l, int t, int r, int b) {
+		if (transition != null) {
+			if (transition.isChangingLayout()) {
+				layoutDeferred = true;
+				return;
+			}
+			transition.layoutChange(this);
+		}
 		super.layout(l, t, r, b);
 		if (mRunLayoutAnimation) {
 			runLayoutAnimation();

@@ -1,43 +1,36 @@
 package android.media.tv.interactive;
 
-/* AOSP android/media/tv/interactive/TvInteractiveAppView.java */
-import android.annotation.CallbackExecutor;
-import android.annotation.NonNull;
-import android.annotation.Nullable;
 import android.content.Context;
-import android.content.res.Resources;
-import android.content.res.XmlResourceParser;
-import android.graphics.PixelFormat;
 import android.graphics.Rect;
-import android.graphics.RectF;
-import android.media.PlaybackParams;
-import android.media.tv.TvInputManager;
-import android.media.tv.TvRecordingInfo;
+import android.media.tv.TvServiceConnection;
+import android.media.tv.TvSurface;
 import android.media.tv.TvTrackInfo;
 import android.media.tv.TvView;
-import android.media.tv.interactive.TvInteractiveAppManager.Session;
-import android.media.tv.interactive.TvInteractiveAppManager.Session.FinishedInputEventCallback;
-import android.media.tv.interactive.TvInteractiveAppManager.SessionCallback;
+import android.media.tv.interactive.TvInteractiveAppService.Session;
 import android.net.Uri;
-import android.net.http.SslCertificate;
 import android.os.Bundle;
 import android.os.Handler;
 import android.util.AttributeSet;
-import android.util.Log;
-import android.util.Xml;
 import android.view.InputEvent;
 import android.view.KeyEvent;
-import android.view.Surface;
-import android.view.SurfaceHolder;
-import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.ViewRootImpl;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+import java.util.concurrent.Executor;
+
+import android.annotation.CallbackExecutor;
+import android.annotation.NonNull;
+import android.annotation.Nullable;
+import android.media.PlaybackParams;
+import android.media.tv.TvInputManager;
+import android.media.tv.TvRecordingInfo;
+import android.net.http.SslCertificate;
+import android.util.Log;
 import java.security.KeyStore;
 import java.util.Arrays;
-import java.util.List;
-import java.util.concurrent.Executor;
 
 /**
  * Displays contents of interactive TV applications.
@@ -93,403 +86,147 @@ public class TvInteractiveAppView extends ViewGroup {
      */
     public static final String ERROR_KEY_METHOD_NAME = "method_name";
 
-    private final TvInteractiveAppManager mTvInteractiveAppManager;
-    private final Handler mHandler = new Handler();
-    private final Object mCallbackLock = new Object();
+    private final Handler handler = new Handler();
+    private final TvSurface surface;
+    private final TvSurface.Client<TvInteractiveAppCallback> client;
+    private TvServiceConnection<TvInteractiveAppService> binding;
     private Session mSession;
-    private MySessionCallback mSessionCallback;
-    private TvInteractiveAppCallback mCallback;
-    private Executor mCallbackExecutor;
-    private SurfaceView mSurfaceView;
-    private Surface mSurface;
-
-    private boolean mSurfaceChanged;
-    private int mSurfaceFormat;
-    private int mSurfaceWidth;
-    private int mSurfaceHeight;
-
-    private boolean mUseRequestedSurfaceLayout;
-    private int mSurfaceViewLeft;
-    private int mSurfaceViewRight;
-    private int mSurfaceViewTop;
-    private int mSurfaceViewBottom;
-
-    private boolean mMediaViewCreated;
-    private Rect mMediaViewFrame;
-
-    private final AttributeSet mAttrs;
-    private final int mDefStyleAttr;
-    private final XmlResourceParser mParser;
     private OnUnhandledInputEventListener mOnUnhandledInputEventListener;
 
-    private final SurfaceHolder.Callback mSurfaceHolderCallback = new SurfaceHolder.Callback() {
-        @Override
-        public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
-            if (DEBUG) {
-                Log.d(TAG, "surfaceChanged(holder=" + holder + ", format=" + format
-                        + ", width=" + width + ", height=" + height + ")");
-            }
-            mSurfaceFormat = format;
-            mSurfaceWidth = width;
-            mSurfaceHeight = height;
-            mSurfaceChanged = true;
-            dispatchSurfaceChanged(mSurfaceFormat, mSurfaceWidth, mSurfaceHeight);
-        }
-
-        @Override
-        public void surfaceCreated(SurfaceHolder holder) {
-            mSurface = holder.getSurface();
-            setSessionSurface(mSurface);
-        }
-
-        @Override
-        public void surfaceDestroyed(SurfaceHolder holder) {
-            mSurface = null;
-            mSurfaceChanged = false;
-            setSessionSurface(null);
-        }
-    };
-
-    public TvInteractiveAppView(@NonNull Context context) {
-        this(context, null, 0);
+    public TvInteractiveAppView(Context context) { this(context, null, 0); }
+    public TvInteractiveAppView(Context context, AttributeSet attrs) { this(context, attrs, 0); }
+    public TvInteractiveAppView(Context context, AttributeSet attrs, int style) {
+        super(context, attrs, style);
+        surface = new TvSurface(this, attrs, style, true);
+        client = new TvSurface.Client<>(surface);
     }
 
-    public TvInteractiveAppView(@NonNull Context context, @Nullable AttributeSet attrs) {
-        this(context, attrs, 0);
+    public void setCallback(Executor executor, TvInteractiveAppCallback callback) {
+        client.setCallback(executor, callback);
     }
 
-    public TvInteractiveAppView(@NonNull Context context, @Nullable AttributeSet attrs,
-            int defStyleAttr) {
-        super(context, attrs, defStyleAttr);
-        int sourceResId = Resources.getAttributeSetSourceResId(attrs);
-        if (sourceResId != Resources.ID_NULL) {
-            Log.d(TAG, "Build local AttributeSet");
-            mParser  = context.getResources().getXml(sourceResId);
-            mAttrs = Xml.asAttributeSet(mParser);
-        } else {
-            Log.d(TAG, "Use passed in AttributeSet");
-            mParser = null;
-            mAttrs = attrs;
-        }
-        mDefStyleAttr = defStyleAttr;
-        resetSurfaceView();
-        mTvInteractiveAppManager = (TvInteractiveAppManager) getContext().getSystemService(
-                Context.TV_INTERACTIVE_APP_SERVICE);
-    }
-
-    /**
-     * Sets the callback to be invoked when an event is dispatched to this TvInteractiveAppView.
-     *
-     * @param callback the callback to receive events. MUST NOT be {@code null}.
-     *
-     * @see #clearCallback()
-     */
-    public void setCallback(
-            @NonNull @CallbackExecutor Executor executor,
-            @NonNull TvInteractiveAppCallback callback) {
-        com.android.internal.util.AnnotationValidations.validate(NonNull.class, null, callback);
-        synchronized (mCallbackLock) {
-            mCallbackExecutor = executor;
-            mCallback = callback;
-        }
-    }
-
-    /**
-     * Clears the callback.
-     *
-     * @see #setCallback(Executor, TvInteractiveAppCallback)
-     */
     public void clearCallback() {
-        synchronized (mCallbackLock) {
-            mCallback = null;
-            mCallbackExecutor = null;
-        }
+        client.clearCallback();
     }
 
-    @Override
-    public void onAttachedToWindow() {
+    @Override public void onAttachedToWindow() {
         super.onAttachedToWindow();
-        createSessionMediaView();
+        surface.setAttached(true);
     }
 
-    @Override
-    public void onDetachedFromWindow() {
-        removeSessionMediaView();
+    @Override public void onDetachedFromWindow() {
+        surface.setAttached(false);
         super.onDetachedFromWindow();
     }
 
-    @Override
-    public void onLayout(boolean changed, int left, int top, int right, int bottom) {
-        if (DEBUG) {
-            Log.d(TAG, "onLayout (left=" + left + ", top=" + top + ", right=" + right
-                    + ", bottom=" + bottom + ",)");
-        }
-        if (mUseRequestedSurfaceLayout) {
-            mSurfaceView.layout(mSurfaceViewLeft, mSurfaceViewTop, mSurfaceViewRight,
-                    mSurfaceViewBottom);
-        } else {
-            mSurfaceView.layout(0, 0, right - left, bottom - top);
-        }
-    }
-
-    @Override
-    public void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
-        mSurfaceView.measure(widthMeasureSpec, heightMeasureSpec);
-        int width = mSurfaceView.getMeasuredWidth();
-        int height = mSurfaceView.getMeasuredHeight();
-        int childState = mSurfaceView.getMeasuredState();
-        setMeasuredDimension(resolveSizeAndState(width, widthMeasureSpec, childState),
-                resolveSizeAndState(height, heightMeasureSpec,
-                        childState << MEASURED_HEIGHT_STATE_SHIFT));
-    }
-
-    @Override
-    public void onVisibilityChanged(@NonNull View changedView, int visibility) {
+    @Override public void onVisibilityChanged(View changedView, int visibility) {
         super.onVisibilityChanged(changedView, visibility);
-        mSurfaceView.setVisibility(visibility);
-        if (visibility == View.VISIBLE) {
-            createSessionMediaView();
-        } else {
-            removeSessionMediaView();
-        }
+        if (surface != null) surface.setVisibility(visibility);
     }
 
-    /**
-     * Controls whether the TvInteractiveAppView's surface is placed on top of other regular surface
-     * views in the window (but still behind the window itself).
-     *
-     * <p>Calling this overrides any previous call to {@link #setZOrderOnTop}.
-     *
-     * @param isMediaOverlay {@code true} to be on top of another regular surface, {@code false}
-     *            otherwise.
-     */
-    public void setZOrderMediaOverlay(boolean isMediaOverlay) {
-        if (mSurfaceView != null) {
-            mSurfaceView.setZOrderOnTop(false);
-            mSurfaceView.setZOrderMediaOverlay(isMediaOverlay);
-        }
+    @Override public void onLayout(boolean changed, int left, int top, int right, int bottom) {
+        surface.layout(right - left, bottom - top);
     }
 
-    /**
-     * Controls whether the TvInterActiveAppView's surface is placed on top of its window.
-     *
-     * <p>Calling this overrides any previous call to {@link #setZOrderMediaOverlay}.
-     *
-     * @param onTop {@code true} to be on top of its window, {@code false} otherwise.
-     */
+    @Override public void onMeasure(int width, int height) {
+        surface.measure(width, height);
+        setMeasuredDimension(surface.view.getMeasuredWidthAndState(), surface.view.getMeasuredHeightAndState());
+    }
+
+    public void setZOrderMediaOverlay(boolean mediaOverlay) {
+        surface.view.setZOrderMediaOverlay(mediaOverlay);
+    }
+
     public void setZOrderOnTop(boolean onTop) {
-        if (mSurfaceView != null) {
-            mSurfaceView.setZOrderMediaOverlay(false);
-            mSurfaceView.setZOrderOnTop(onTop);
-        }
+        surface.view.setZOrderOnTop(onTop);
     }
 
-    private void resetSurfaceView() {
-        if (mSurfaceView != null) {
-            mSurfaceView.getHolder().removeCallback(mSurfaceHolderCallback);
-            removeView(mSurfaceView);
-        }
-        mSurface = null;
-        mSurfaceView = new SurfaceView(getContext(), mAttrs, mDefStyleAttr) {
-            @Override
-            protected void updateSurface() {
-                super.updateSurface();
-                relayoutSessionMediaView();
-            }};
-        // The surface view's content should be treated as secure all the time.
-        mSurfaceView.setSecure(true);
-        mSurfaceView.getHolder().addCallback(mSurfaceHolderCallback);
-        mSurfaceView.getHolder().setFormat(PixelFormat.TRANSLUCENT);
-
-        mSurfaceView.setZOrderOnTop(false);
-        mSurfaceView.setZOrderMediaOverlay(true);
-
-        addView(mSurfaceView);
+    public void prepareInteractiveApp(String serviceId, int type) {
+        Objects.requireNonNull(serviceId);
+        reset();
+        client.begin(serviceId);
+        binding = new TvServiceConnection<>(getContext(), TvInteractiveAppService.class, handler,
+                service -> {
+                    mSession = service == null ? null : service.onCreateSession(serviceId, type);
+                    if (mSession == null) {
+                        reset();
+                        return;
+                    }
+                    mSession.events.attach(handler, client);
+                    surface.attach(mSession::onSetSurface, mSession::onSurfaceChanged,
+                            mSession::onCreateMediaView, mSession::onMediaViewSizeChanged);
+                }, this::reset);
+        binding.bind(serviceId);
     }
 
-    /**
-     * Resets this TvInteractiveAppView to release its resources.
-     *
-     * <p>It can be reused by call {@link #prepareInteractiveApp(String, int)}.
-     */
     public void reset() {
-        if (DEBUG) Log.d(TAG, "reset()");
-        resetInternal();
-    }
-
-    private void createSessionMediaView() {
-        // TODO: handle z-order
-        if (mSession == null || !isAttachedToWindow() || mMediaViewCreated) {
-            return;
-        }
-        mMediaViewFrame = getViewFrameOnScreen();
-        mSession.createMediaView(this, mMediaViewFrame);
-        mMediaViewCreated = true;
-    }
-
-    private void removeSessionMediaView() {
-        if (mSession == null || !mMediaViewCreated) {
-            return;
-        }
-        mSession.removeMediaView();
-        mMediaViewCreated = false;
-        mMediaViewFrame = null;
-    }
-
-    private void relayoutSessionMediaView() {
-        if (mSession == null || !isAttachedToWindow() || !mMediaViewCreated) {
-            return;
-        }
-        Rect viewFrame = getViewFrameOnScreen();
-        if (viewFrame.equals(mMediaViewFrame)) {
-            return;
-        }
-        mSession.relayoutMediaView(viewFrame);
-        mMediaViewFrame = viewFrame;
-    }
-
-    private Rect getViewFrameOnScreen() {
-        Rect frame = new Rect();
-        getGlobalVisibleRect(frame);
-        RectF frameF = new RectF(frame);
-        getMatrix().mapRect(frameF);
-        frameF.round(frame);
-        return frame;
-    }
-
-    private void setSessionSurface(Surface surface) {
-        if (mSession == null) {
-            return;
-        }
-        mSession.setSurface(surface);
-    }
-
-    private void dispatchSurfaceChanged(int format, int width, int height) {
-        if (mSession == null) {
-            return;
-        }
-        mSession.dispatchSurfaceChanged(format, width, height);
-    }
-
-    private final FinishedInputEventCallback mFinishedInputEventCallback =
-            new FinishedInputEventCallback() {
-                @Override
-                public void onFinishedInputEvent(Object token, boolean handled) {
-                    if (DEBUG) {
-                        Log.d(TAG, "onFinishedInputEvent(token=" + token + ", handled="
-                                + handled + ")");
-                    }
-                    if (handled) {
-                        return;
-                    }
-                    // TODO: Re-order unhandled events.
-                    InputEvent event = (InputEvent) token;
-                    if (dispatchUnhandledInputEvent(event)) {
-                        return;
-                    }
-                    ViewRootImpl viewRootImpl = getViewRootImpl();
-                    if (viewRootImpl != null) {
-                        viewRootImpl.dispatchUnhandledInputEvent(event);
-                    }
-                }
-            };
-
-    /**
-     * Dispatches an unhandled input event to the next receiver.
-     *
-     * It gives the host application a chance to dispatch the unhandled input events.
-     *
-     * @param event The input event.
-     * @return {@code true} if the event was handled by the view, {@code false} otherwise.
-     */
-    public boolean dispatchUnhandledInputEvent(@NonNull InputEvent event) {
-        if (mOnUnhandledInputEventListener != null) {
-            if (mOnUnhandledInputEventListener.onUnhandledInputEvent(event)) {
-                return true;
+        Session session = mSession;
+        TvServiceConnection<TvInteractiveAppService> previous = binding;
+        binding = null;
+        mSession = null;
+        client.begin(null);
+        try {
+            if (session != null) {
+                client.link(null, session);
+                session.events.release();
+                surface.release();
+                session.onRelease();
             }
+        } finally {
+            if (previous != null) previous.close();
         }
-        return onUnhandledInputEvent(event);
     }
 
-    /**
-     * Called when an unhandled input event also has not been handled by the user provided
-     * callback. This is the last chance to handle the unhandled input event in the
-     * TvInteractiveAppView.
-     *
-     * @param event The input event.
-     * @return If you handled the event, return {@code true}. If you want to allow the event to be
-     *         handled by the next receiver, return {@code false}.
-     */
-    public boolean onUnhandledInputEvent(@NonNull InputEvent event) {
-        return false;
+    @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        return super.dispatchKeyEvent(event) || (mSession != null
+                && (event.dispatch(mSession, getKeyDispatcherState(), mSession)
+                || dispatchUnhandledInputEvent(event)));
     }
 
-    /**
-     * Sets a listener to be invoked when an input event is not handled
-     * by the TV Interactive App.
-     *
-     * @param listener The callback to be invoked when the unhandled input event is received.
-     */
-    public void setOnUnhandledInputEventListener(
-            @NonNull @CallbackExecutor Executor executor,
-            @NonNull OnUnhandledInputEventListener listener) {
+    public boolean dispatchUnhandledInputEvent(InputEvent event) {
+        return (mOnUnhandledInputEventListener != null
+                && mOnUnhandledInputEventListener.onUnhandledInputEvent(event))
+                || onUnhandledInputEvent(event);
+    }
+
+    public boolean onUnhandledInputEvent(InputEvent event) { return false; }
+
+    public void setOnUnhandledInputEventListener(Executor executor, OnUnhandledInputEventListener listener) {
         mOnUnhandledInputEventListener = listener;
-        // TODO: handle CallbackExecutor
     }
 
-    /**
-     * Gets the {@link OnUnhandledInputEventListener}.
-     * <p>Returns {@code null} if the listener is not set or is cleared.
-     *
-     * @see #setOnUnhandledInputEventListener(Executor, OnUnhandledInputEventListener)
-     * @see #clearOnUnhandledInputEventListener()
-     */
-    @Nullable
     public OnUnhandledInputEventListener getOnUnhandledInputEventListener() {
         return mOnUnhandledInputEventListener;
     }
 
-    /**
-     * Clears the {@link OnUnhandledInputEventListener}.
-     */
     public void clearOnUnhandledInputEventListener() {
         mOnUnhandledInputEventListener = null;
     }
 
-    @Override
-    public boolean dispatchKeyEvent(@NonNull KeyEvent event) {
-        if (super.dispatchKeyEvent(event)) {
-            return true;
-        }
-        if (mSession == null) {
-            return false;
-        }
-        InputEvent copiedEvent = event.copy();
-        int ret = mSession.dispatchInputEvent(copiedEvent, copiedEvent, mFinishedInputEventCallback,
-                mHandler);
-        return ret != Session.DISPATCH_NOT_HANDLED;
+    public int setTvView(TvView tvView) {
+        boolean linked = client.link(tvView, mSession);
+        if (tvView == null) return linked ? UNSET_TVVIEW_SUCCESS : UNSET_TVVIEW_FAIL;
+        return linked ? SET_TVVIEW_SUCCESS : SET_TVVIEW_FAIL;
     }
 
-    /**
-     * Prepares the interactive application runtime environment of corresponding
-     * {@link TvInteractiveAppService}.
-     *
-     * @param iAppServiceId the interactive app service ID, which can be found in
-     *                      {@link TvInteractiveAppServiceInfo#getId()}.
-     *
-     * @see android.media.tv.interactive.TvInteractiveAppManager#getTvInteractiveAppServiceList()
-     */
-    public void prepareInteractiveApp(
-            @NonNull String iAppServiceId,
-            int type) {
-        // TODO: document and handle the cases that this method is called multiple times.
-        if (DEBUG) {
-            Log.d(TAG, "prepareInteractiveApp");
-        }
-        mSessionCallback = new MySessionCallback(iAppServiceId, type);
-        if (mTvInteractiveAppManager != null) {
-            mTvInteractiveAppManager.createSession(iAppServiceId, type, mSessionCallback, mHandler);
-        }
+    /** @hide */
+    public void notifyRecordingConnectionFailed(String recordingId, String inputId) {
+        if (mSession != null) mSession.onRecordingConnectionFailed(recordingId, inputId);
+    }
+
+    /** @hide */
+    public void notifyRecordingDisconnected(String recordingId, String inputId) {
+        if (mSession != null) mSession.onRecordingDisconnected(recordingId, inputId);
+    }
+
+    /** @hide */
+    public void notifyRecordingTuned(String recordingId, Uri channelUri) {
+        if (mSession != null) mSession.onRecordingTuned(recordingId, channelUri);
+    }
+
+    /** @hide */
+    public void notifyRecordingError(String recordingId, int error) {
+        if (mSession != null) mSession.onRecordingError(recordingId, error);
     }
 
     /**
@@ -500,7 +237,7 @@ public class TvInteractiveAppView extends ViewGroup {
             Log.d(TAG, "startInteractiveApp");
         }
         if (mSession != null) {
-            mSession.startInteractiveApp();
+            mSession.onStartInteractiveApp();
         }
     }
 
@@ -512,7 +249,7 @@ public class TvInteractiveAppView extends ViewGroup {
             Log.d(TAG, "stopInteractiveApp");
         }
         if (mSession != null) {
-            mSession.stopInteractiveApp();
+            mSession.onStopInteractiveApp();
         }
     }
 
@@ -526,7 +263,7 @@ public class TvInteractiveAppView extends ViewGroup {
             Log.d(TAG, "resetInteractiveApp");
         }
         if (mSession != null) {
-            mSession.resetInteractiveApp();
+            mSession.onResetInteractiveApp();
         }
     }
 
@@ -540,7 +277,7 @@ public class TvInteractiveAppView extends ViewGroup {
             Log.d(TAG, "sendCurrentVideoBounds");
         }
         if (mSession != null) {
-            mSession.sendCurrentVideoBounds(bounds);
+            mSession.onCurrentVideoBounds(new Rect(bounds));
         }
     }
 
@@ -555,7 +292,7 @@ public class TvInteractiveAppView extends ViewGroup {
             Log.d(TAG, "sendCurrentChannelUri");
         }
         if (mSession != null) {
-            mSession.sendCurrentChannelUri(channelUri);
+            mSession.onCurrentChannelUri(channelUri);
         }
     }
 
@@ -567,7 +304,7 @@ public class TvInteractiveAppView extends ViewGroup {
             Log.d(TAG, "sendCurrentChannelLcn");
         }
         if (mSession != null) {
-            mSession.sendCurrentChannelLcn(lcn);
+            mSession.onCurrentChannelLcn(lcn);
         }
     }
 
@@ -581,7 +318,7 @@ public class TvInteractiveAppView extends ViewGroup {
             Log.d(TAG, "sendStreamVolume");
         }
         if (mSession != null) {
-            mSession.sendStreamVolume(volume);
+            mSession.onStreamVolume(volume);
         }
     }
 
@@ -593,7 +330,7 @@ public class TvInteractiveAppView extends ViewGroup {
             Log.d(TAG, "sendTrackInfoList");
         }
         if (mSession != null) {
-            mSession.sendTrackInfoList(tracks);
+            mSession.onTrackInfoList(tracks == null ? null : new ArrayList<>(tracks));
         }
     }
 
@@ -608,7 +345,7 @@ public class TvInteractiveAppView extends ViewGroup {
             Log.d(TAG, "sendSelectedTrackInfo");
         }
         if (mSession != null) {
-            mSession.sendSelectedTrackInfo(tracks);
+            mSession.onSelectedTrackInfo(tracks == null ? null : new ArrayList<>(tracks));
         }
     }
 
@@ -624,7 +361,7 @@ public class TvInteractiveAppView extends ViewGroup {
             Log.d(TAG, "sendCurrentTvInputId");
         }
         if (mSession != null) {
-            mSession.sendCurrentTvInputId(inputId);
+            mSession.onCurrentTvInputId(inputId);
         }
     }
 
@@ -641,7 +378,7 @@ public class TvInteractiveAppView extends ViewGroup {
             Log.d(TAG, "sendTimeShiftMode");
         }
         if (mSession != null) {
-            mSession.sendTimeShiftMode(mode);
+            mSession.onTimeShiftMode(mode);
         }
     }
 
@@ -661,8 +398,9 @@ public class TvInteractiveAppView extends ViewGroup {
             Log.d(TAG, "sendAvailableSpeeds");
         }
         if (mSession != null) {
+            speeds = speeds.clone();
             Arrays.sort(speeds);
-            mSession.sendAvailableSpeeds(speeds);
+            mSession.onAvailableSpeeds(speeds);
         }
     }
 
@@ -677,7 +415,7 @@ public class TvInteractiveAppView extends ViewGroup {
             Log.d(TAG, "sendTvRecordingInfo");
         }
         if (mSession != null) {
-            mSession.sendTvRecordingInfo(recordingInfo);
+            mSession.onTvRecordingInfo(recordingInfo);
         }
     }
 
@@ -693,7 +431,7 @@ public class TvInteractiveAppView extends ViewGroup {
             Log.d(TAG, "sendTvRecordingInfoList");
         }
         if (mSession != null) {
-            mSession.sendTvRecordingInfoList(recordingInfoList);
+            mSession.onTvRecordingInfoList(new ArrayList<>(recordingInfoList));
         }
     }
 
@@ -715,7 +453,7 @@ public class TvInteractiveAppView extends ViewGroup {
             Log.d(TAG, "notifyRecordingStarted");
         }
         if (mSession != null) {
-            mSession.notifyRecordingStarted(recordingId, requestId);
+            mSession.onRecordingStarted(recordingId, requestId);
         }
     }
 
@@ -731,7 +469,7 @@ public class TvInteractiveAppView extends ViewGroup {
             Log.d(TAG, "notifyRecordingStopped");
         }
         if (mSession != null) {
-            mSession.notifyRecordingStopped(recordingId);
+            mSession.onRecordingStopped(recordingId);
         }
     }
 
@@ -746,7 +484,7 @@ public class TvInteractiveAppView extends ViewGroup {
             Log.d(TAG, "notifyVideoFreezeUpdated");
         }
         if (mSession != null) {
-            mSession.notifyVideoFreezeUpdated(isFrozen);
+            mSession.onVideoFreezeUpdated(isFrozen);
         }
     }
 
@@ -767,7 +505,7 @@ public class TvInteractiveAppView extends ViewGroup {
             Log.d(TAG, "sendSigningResult");
         }
         if (mSession != null) {
-            mSession.sendSigningResult(signingId, result);
+            mSession.onSigningResult(signingId, result.clone());
         }
     }
 
@@ -782,7 +520,7 @@ public class TvInteractiveAppView extends ViewGroup {
             Log.d(TAG, "sendCertificate");
         }
         if (mSession != null) {
-            mSession.sendCertificate(host, port, cert);
+            mSession.onCertificate(host, port, cert);
         }
     }
 
@@ -802,7 +540,7 @@ public class TvInteractiveAppView extends ViewGroup {
             Log.d(TAG, "notifyError msg=" + errMsg + "; params=" + params);
         }
         if (mSession != null) {
-            mSession.notifyError(errMsg, params);
+            mSession.onError(errMsg, new Bundle(params));
         }
     }
 
@@ -818,7 +556,7 @@ public class TvInteractiveAppView extends ViewGroup {
             Log.d(TAG, "notifyTimeShiftPlaybackParams params=" + params);
         }
         if (mSession != null) {
-            mSession.notifyTimeShiftPlaybackParams(params);
+            mSession.onTimeShiftPlaybackParams(params);
         }
     }
 
@@ -845,7 +583,7 @@ public class TvInteractiveAppView extends ViewGroup {
                     "notifyTimeShiftStatusChanged inputId=" + inputId + "; status=" + status);
         }
         if (mSession != null) {
-            mSession.notifyTimeShiftStatusChanged(inputId, status);
+            mSession.onTimeShiftStatusChanged(inputId, status);
         }
     }
 
@@ -863,7 +601,7 @@ public class TvInteractiveAppView extends ViewGroup {
                     + "; timeMs=" + timeMs);
         }
         if (mSession != null) {
-            mSession.notifyTimeShiftStartPositionChanged(inputId, timeMs);
+            mSession.onTimeShiftStartPositionChanged(inputId, timeMs);
         }
     }
 
@@ -881,7 +619,7 @@ public class TvInteractiveAppView extends ViewGroup {
                     + "; timeMs=" + timeMs);
         }
         if (mSession != null) {
-            mSession.notifyTimeShiftCurrentPositionChanged(inputId, timeMs);
+            mSession.onTimeShiftCurrentPositionChanged(inputId, timeMs);
         }
     }
 
@@ -909,7 +647,7 @@ public class TvInteractiveAppView extends ViewGroup {
                     + "; requestId=" + requestId);
         }
         if (mSession != null) {
-            mSession.notifyRecordingScheduled(recordingId, requestId);
+            mSession.onRecordingScheduled(recordingId, requestId);
         }
     }
 
@@ -934,19 +672,7 @@ public class TvInteractiveAppView extends ViewGroup {
                     + "; data=" + data);
         }
         if (mSession != null) {
-            mSession.notifyTvMessage(type, data);
-        }
-    }
-
-    private void resetInternal() {
-        mSessionCallback = null;
-        if (mSession != null) {
-            setSessionSurface(null);
-            removeSessionMediaView();
-            mUseRequestedSurfaceLayout = false;
-            mSession.release();
-            mSession = null;
-            resetSurfaceView();
+            mSession.onTvMessage(type, new Bundle(data));
         }
     }
 
@@ -970,7 +696,7 @@ public class TvInteractiveAppView extends ViewGroup {
             Log.d(TAG, "createBiInteractiveApp Uri=" + biIAppUri + ", params=" + params);
         }
         if (mSession != null) {
-            mSession.createBiInteractiveApp(biIAppUri, params);
+            mSession.onCreateBiInteractiveAppRequest(biIAppUri, params);
         }
     }
 
@@ -986,40 +712,11 @@ public class TvInteractiveAppView extends ViewGroup {
             Log.d(TAG, "destroyBiInteractiveApp biIAppId=" + biIAppId);
         }
         if (mSession != null) {
-            mSession.destroyBiInteractiveApp(biIAppId);
+            mSession.onDestroyBiInteractiveAppRequest(biIAppId);
         }
     }
 
     
-    /**
-     * Sets the TvInteractiveAppView to receive events from TIS. This method links the session of
-     * TvInteractiveAppManager to TvInputManager session, so the TIAS can get the TIS events.
-     *
-     * @param tvView the TvView to be linked to this TvInteractiveAppView via linking of Sessions.
-     * @return The result of the operation.
-     */
-    public int setTvView(@Nullable TvView tvView) {
-        if (tvView == null) {
-            return unsetTvView();
-        }
-        TvInputManager.Session inputSession = tvView.getInputSession();
-        if (inputSession == null || mSession == null) {
-            return SET_TVVIEW_FAIL;
-        }
-        mSession.setInputSession(inputSession);
-        inputSession.setInteractiveAppSession(mSession);
-        return SET_TVVIEW_SUCCESS;
-    }
-
-    private int unsetTvView() {
-        if (mSession == null || mSession.getInputSession() == null) {
-            return UNSET_TVVIEW_FAIL;
-        }
-        mSession.getInputSession().setInteractiveAppSession(null);
-        mSession.setInputSession(null);
-        return UNSET_TVVIEW_SUCCESS;
-    }
-
     /**
      * To toggle Digital Teletext Application if there is one in AIT app list.
      *
@@ -1033,7 +730,7 @@ public class TvInteractiveAppView extends ViewGroup {
             Log.d(TAG, "setTeletextAppEnabled enable=" + enable);
         }
         if (mSession != null) {
-            mSession.setTeletextAppEnabled(enable);
+            mSession.onSetTeletextAppEnabled(enable);
         }
     }
 
@@ -1399,541 +1096,4 @@ public class TvInteractiveAppView extends ViewGroup {
         boolean onUnhandledInputEvent(@NonNull InputEvent event);
     }
 
-    private class MySessionCallback extends SessionCallback {
-        final String mIAppServiceId;
-        int mType;
-
-        MySessionCallback(String iAppServiceId, int type) {
-            mIAppServiceId = iAppServiceId;
-            mType = type;
-        }
-
-        @Override
-        public void onSessionCreated(Session session) {
-            if (DEBUG) {
-                Log.d(TAG, "onSessionCreated()");
-            }
-            if (this != mSessionCallback) {
-                Log.w(TAG, "onSessionCreated - session already created");
-                // This callback is obsolete.
-                if (session != null) {
-                    session.release();
-                }
-                return;
-            }
-            mSession = session;
-            if (session != null) {
-                // mSurface may not be ready yet as soon as starting an application.
-                // In the case, we don't send Session.setSurface(null) unnecessarily.
-                // setSessionSurface will be called in surfaceCreated.
-                if (mSurface != null) {
-                    setSessionSurface(mSurface);
-                    if (mSurfaceChanged) {
-                        dispatchSurfaceChanged(mSurfaceFormat, mSurfaceWidth, mSurfaceHeight);
-                    }
-                }
-                createSessionMediaView();
-            } else {
-                // Failed to create
-                // Todo: forward error to Tv App
-                mSessionCallback = null;
-            }
-        }
-
-        @Override
-        public void onSessionReleased(Session session) {
-            if (DEBUG) {
-                Log.d(TAG, "onSessionReleased()");
-            }
-            if (this != mSessionCallback) {
-                Log.w(TAG, "onSessionReleased - session not created");
-                return;
-            }
-            mMediaViewCreated = false;
-            mMediaViewFrame = null;
-            mSessionCallback = null;
-            mSession = null;
-        }
-
-        @Override
-        public void onLayoutSurface(Session session, int left, int top, int right, int bottom) {
-            if (DEBUG) {
-                Log.d(TAG, "onLayoutSurface (left=" + left + ", top=" + top + ", right="
-                        + right + ", bottom=" + bottom + ",)");
-            }
-            if (this != mSessionCallback) {
-                Log.w(TAG, "onLayoutSurface - session not created");
-                return;
-            }
-            mSurfaceViewLeft = left;
-            mSurfaceViewTop = top;
-            mSurfaceViewRight = right;
-            mSurfaceViewBottom = bottom;
-            mUseRequestedSurfaceLayout = true;
-            requestLayout();
-        }
-
-        @Override
-        public void onCommandRequest(
-                Session session,
-                String cmdType,
-                Bundle parameters) {
-            if (DEBUG) {
-                Log.d(TAG, "onCommandRequest (cmdType=" + cmdType + ", parameters="
-                        + parameters.toString() + ")");
-            }
-            if (this != mSessionCallback) {
-                Log.w(TAG, "onCommandRequest - session not created");
-                return;
-            }
-            synchronized (mCallbackLock) {
-                if (mCallbackExecutor != null) {
-                    mCallbackExecutor.execute(() -> {
-                        synchronized (mCallbackLock) {
-                            if (mCallback != null) {
-                                mCallback.onPlaybackCommandRequest(
-                                        mIAppServiceId, cmdType, parameters);
-                            }
-                        }
-                    });
-                }
-            }
-        }
-
-        @Override
-        public void onTimeShiftCommandRequest(
-                Session session,
-                String cmdType,
-                Bundle parameters) {
-            if (DEBUG) {
-                Log.d(TAG, "onTimeShiftCommandRequest (cmdType=" + cmdType + ", parameters="
-                        + parameters.toString() + ")");
-            }
-            if (this != mSessionCallback) {
-                Log.w(TAG, "onTimeShiftCommandRequest - session not created");
-                return;
-            }
-            synchronized (mCallbackLock) {
-                if (mCallbackExecutor != null) {
-                    mCallbackExecutor.execute(() -> {
-                        synchronized (mCallbackLock) {
-                            if (mCallback != null) {
-                                mCallback.onTimeShiftCommandRequest(
-                                        mIAppServiceId, cmdType, parameters);
-                            }
-                        }
-                    });
-                }
-            }
-        }
-
-        @Override
-        public void onSessionStateChanged(
-                Session session,
-                int state,
-                int err) {
-            if (DEBUG) {
-                Log.d(TAG, "onSessionStateChanged (state=" + state + "; err=" + err + ")");
-            }
-            if (this != mSessionCallback) {
-                Log.w(TAG, "onSessionStateChanged - session not created");
-                return;
-            }
-            synchronized (mCallbackLock) {
-                if (mCallbackExecutor != null) {
-                    mCallbackExecutor.execute(() -> {
-                        synchronized (mCallbackLock) {
-                            if (mCallback != null) {
-                                mCallback.onStateChanged(mIAppServiceId, state, err);
-                            }
-                        }
-                    });
-                }
-            }
-        }
-
-        @Override
-        public void onBiInteractiveAppCreated(Session session, Uri biIAppUri, String biIAppId) {
-            if (DEBUG) {
-                Log.d(TAG, "onBiInteractiveAppCreated (biIAppUri=" + biIAppUri + ", biIAppId="
-                        + biIAppId + ")");
-            }
-            if (this != mSessionCallback) {
-                Log.w(TAG, "onBiInteractiveAppCreated - session not created");
-                return;
-            }
-            synchronized (mCallbackLock) {
-                if (mCallbackExecutor != null) {
-                    mCallbackExecutor.execute(() -> {
-                        synchronized (mCallbackLock) {
-                            if (mCallback != null) {
-                                mCallback.onBiInteractiveAppCreated(
-                                        mIAppServiceId, biIAppUri, biIAppId);
-                            }
-                        }
-                    });
-                }
-            }
-        }
-
-        @Override
-        public void onTeletextAppStateChanged(Session session, int state) {
-            if (DEBUG) {
-                Log.d(TAG, "onTeletextAppStateChanged (state=" + state +  ")");
-            }
-            if (this != mSessionCallback) {
-                Log.w(TAG, "onTeletextAppStateChanged - session not created");
-                return;
-            }
-            if (mCallback != null) {
-                mCallback.onTeletextAppStateChanged(mIAppServiceId, state);
-            }
-        }
-
-        @Override
-        public void onSetVideoBounds(Session session, Rect rect) {
-            if (DEBUG) {
-                Log.d(TAG, "onSetVideoBounds (rect=" + rect + ")");
-            }
-            if (this != mSessionCallback) {
-                Log.w(TAG, "onSetVideoBounds - session not created");
-                return;
-            }
-            synchronized (mCallbackLock) {
-                if (mCallbackExecutor != null) {
-                    mCallbackExecutor.execute(() -> {
-                        synchronized (mCallbackLock) {
-                            if (mCallback != null) {
-                                mCallback.onSetVideoBounds(mIAppServiceId, rect);
-                            }
-                        }
-                    });
-                }
-            }
-        }
-
-        @Override
-        public void onRequestCurrentVideoBounds(Session session) {
-            if (DEBUG) {
-                Log.d(TAG, "onRequestCurrentVideoBounds");
-            }
-            if (this != mSessionCallback) {
-                Log.w(TAG, "onRequestCurrentVideoBounds - session not created");
-                return;
-            }
-            synchronized (mCallbackLock) {
-                if (mCallbackExecutor != null) {
-                    mCallbackExecutor.execute(() -> {
-                        synchronized (mCallbackLock) {
-                            if (mCallback != null) {
-                                mCallback.onRequestCurrentVideoBounds(mIAppServiceId);
-                            }
-                        }
-                    });
-                }
-            }
-        }
-
-        @Override
-        public void onRequestCurrentChannelUri(Session session) {
-            if (DEBUG) {
-                Log.d(TAG, "onRequestCurrentChannelUri");
-            }
-            if (this != mSessionCallback) {
-                Log.w(TAG, "onRequestCurrentChannelUri - session not created");
-                return;
-            }
-            synchronized (mCallbackLock) {
-                if (mCallbackExecutor != null) {
-                    mCallbackExecutor.execute(() -> {
-                        synchronized (mCallbackLock) {
-                            if (mCallback != null) {
-                                mCallback.onRequestCurrentChannelUri(mIAppServiceId);
-                            }
-                        }
-                    });
-                }
-            }
-        }
-
-        @Override
-        public void onRequestCurrentChannelLcn(Session session) {
-            if (DEBUG) {
-                Log.d(TAG, "onRequestCurrentChannelLcn");
-            }
-            if (this != mSessionCallback) {
-                Log.w(TAG, "onRequestCurrentChannelLcn - session not created");
-                return;
-            }
-            synchronized (mCallbackLock) {
-                if (mCallbackExecutor != null) {
-                    mCallbackExecutor.execute(() -> {
-                        synchronized (mCallbackLock) {
-                            if (mCallback != null) {
-                                mCallback.onRequestCurrentChannelLcn(mIAppServiceId);
-                            }
-                        }
-                    });
-                }
-            }
-        }
-
-        @Override
-        public void onRequestStreamVolume(Session session) {
-            if (DEBUG) {
-                Log.d(TAG, "onRequestStreamVolume");
-            }
-            if (this != mSessionCallback) {
-                Log.w(TAG, "onRequestStreamVolume - session not created");
-                return;
-            }
-            synchronized (mCallbackLock) {
-                if (mCallbackExecutor != null) {
-                    mCallbackExecutor.execute(() -> {
-                        synchronized (mCallbackLock) {
-                            if (mCallback != null) {
-                                mCallback.onRequestStreamVolume(mIAppServiceId);
-                            }
-                        }
-                    });
-                }
-            }
-        }
-
-        @Override
-        public void onRequestTrackInfoList(Session session) {
-            if (DEBUG) {
-                Log.d(TAG, "onRequestTrackInfoList");
-            }
-            if (this != mSessionCallback) {
-                Log.w(TAG, "onRequestTrackInfoList - session not created");
-                return;
-            }
-            synchronized (mCallbackLock) {
-                if (mCallbackExecutor != null) {
-                    mCallbackExecutor.execute(() -> {
-                        synchronized (mCallbackLock) {
-                            if (mCallback != null) {
-                                mCallback.onRequestTrackInfoList(mIAppServiceId);
-                            }
-                        }
-                    });
-                }
-            }
-        }
-
-        @Override
-        public void onRequestSelectedTrackInfo(Session session) {
-            if (DEBUG) {
-                Log.d(TAG, "onRequestSelectedTrackInfo");
-            }
-            if (this != mSessionCallback) {
-                Log.w(TAG, "onRequestSelectedTrackInfo - session not created");
-                return;
-            }
-            synchronized (mCallbackLock) {
-                if (mCallbackExecutor != null) {
-                    mCallbackExecutor.execute(() -> {
-                        synchronized (mCallbackLock) {
-                            if (mCallback != null) {
-                                mCallback.onRequestSelectedTrackInfo(mIAppServiceId);
-                            }
-                        }
-                    });
-                }
-            }
-        }
-
-        @Override
-        public void onRequestCurrentTvInputId(Session session) {
-            if (DEBUG) {
-                Log.d(TAG, "onRequestCurrentTvInputId");
-            }
-            if (this != mSessionCallback) {
-                Log.w(TAG, "onRequestCurrentTvInputId - session not created");
-                return;
-            }
-            if (mCallback != null) {
-                mCallback.onRequestCurrentTvInputId(mIAppServiceId);
-            }
-        }
-
-        @Override
-        public void onRequestTimeShiftMode(Session session) {
-            if (DEBUG) {
-                Log.d(TAG, "onRequestTimeShiftMode");
-            }
-            if (this != mSessionCallback) {
-                Log.w(TAG, "onRequestTimeShiftMode - session not created");
-                return;
-            }
-            if (mCallback != null) {
-                mCallback.onRequestTimeShiftMode(mIAppServiceId);
-            }
-        }
-
-        @Override
-        public void onRequestAvailableSpeeds(Session session) {
-            if (DEBUG) {
-                Log.d(TAG, "onRequestAvailableSpeeds");
-            }
-            if (this != mSessionCallback) {
-                Log.w(TAG, "onRequestAvailableSpeeds - session not created");
-                return;
-            }
-            if (mCallback != null) {
-                mCallback.onRequestAvailableSpeeds(mIAppServiceId);
-            }
-        }
-
-        @Override
-        public void onRequestStartRecording(Session session, String requestId, Uri programUri) {
-            if (DEBUG) {
-                Log.d(TAG, "onRequestStartRecording");
-            }
-            if (this != mSessionCallback) {
-                Log.w(TAG, "onRequestStartRecording - session not created");
-                return;
-            }
-            if (mCallback != null) {
-                mCallback.onRequestStartRecording(mIAppServiceId, requestId, programUri);
-            }
-        }
-
-        @Override
-        public void onRequestStopRecording(Session session, String recordingId) {
-            if (DEBUG) {
-                Log.d(TAG, "onRequestStopRecording");
-            }
-            if (this != mSessionCallback) {
-                Log.w(TAG, "onRequestStopRecording - session not created");
-                return;
-            }
-            if (mCallback != null) {
-                mCallback.onRequestStopRecording(mIAppServiceId, recordingId);
-            }
-        }
-
-        @Override
-        public void onSetTvRecordingInfo(
-                Session session, String recordingId, TvRecordingInfo recordingInfo) {
-            if (DEBUG) {
-                Log.d(TAG, "onSetRecordingInfo");
-            }
-            if (this != mSessionCallback) {
-                Log.w(TAG, "onSetRecordingInfo - session not created");
-                return;
-            }
-            if (mCallback != null) {
-                mCallback.onSetTvRecordingInfo(mIAppServiceId, recordingId, recordingInfo);
-            }
-        }
-
-        @Override
-        public void onRequestScheduleRecording(Session session, @NonNull String requestId,
-                @NonNull String inputId, @NonNull Uri channelUri, Uri programUri,
-                @NonNull Bundle params) {
-            if (DEBUG) {
-                Log.d(TAG, "onRequestScheduleRecording");
-            }
-            if (this != mSessionCallback) {
-                Log.w(TAG, "onRequestScheduleRecording - session not created");
-                return;
-            }
-            if (mCallback != null) {
-                mCallback.onRequestScheduleRecording(mIAppServiceId, requestId, inputId, channelUri,
-                        programUri, params);
-            }
-        }
-
-        public void onRequestScheduleRecording(Session session, @NonNull String requestId,
-                @NonNull String inputId, @NonNull Uri channelUri, long startTime, long duration,
-                int repeatDays, @NonNull Bundle params) {
-            if (DEBUG) {
-                Log.d(TAG, "onRequestScheduleRecording");
-            }
-            if (this != mSessionCallback) {
-                Log.w(TAG, "onRequestScheduleRecording - session not created");
-                return;
-            }
-            if (mCallback != null) {
-                mCallback.onRequestScheduleRecording(mIAppServiceId, requestId, inputId, channelUri,
-                        startTime, duration, repeatDays, params);
-            }
-        }
-
-        @Override
-        public void onRequestTvRecordingInfo(Session session,
-                String recordingId) {
-            if (DEBUG) {
-                Log.d(TAG, "onRequestRecordingInfo");
-            }
-            if (this != mSessionCallback) {
-                Log.w(TAG, "onRequestRecordingInfo - session not created");
-                return;
-            }
-            if (mCallback != null) {
-                mCallback.onRequestTvRecordingInfo(mIAppServiceId, recordingId);
-            }
-        }
-
-        @Override
-        public void onRequestTvRecordingInfoList(Session session,
-                int type) {
-            if (DEBUG) {
-                Log.d(TAG, "onRequestRecordingInfoList");
-            }
-            if (this != mSessionCallback) {
-                Log.w(TAG, "onRequestRecordingInfoList - session not created");
-                return;
-            }
-            if (mCallback != null) {
-                mCallback.onRequestTvRecordingInfoList(mIAppServiceId, type);
-            }
-        }
-
-        @Override
-        public void onRequestSigning(
-                Session session, String id, String algorithm, String alias, byte[] data) {
-            if (DEBUG) {
-                Log.d(TAG, "onRequestSigning");
-            }
-            if (this != mSessionCallback) {
-                Log.w(TAG, "onRequestSigning - session not created");
-                return;
-            }
-            if (mCallback != null) {
-                mCallback.onRequestSigning(mIAppServiceId, id, algorithm, alias, data);
-            }
-        }
-
-        @Override
-        public void onRequestSigning(
-                Session session, String id, String algorithm, String host, int port, byte[] data) {
-            if (DEBUG) {
-                Log.d(TAG, "onRequestSigning");
-            }
-            if (this != mSessionCallback) {
-                Log.w(TAG, "onRequestSigning - session not created");
-                return;
-            }
-            if (mCallback != null && true) {
-                mCallback.onRequestSigning(mIAppServiceId, id, algorithm, host, port, data);
-            }
-        }
-
-        @Override
-        public void onRequestCertificate(Session session, String host, int port) {
-            if (DEBUG) {
-                Log.d(TAG, "onRequestCertificate");
-            }
-            if (this != mSessionCallback) {
-                Log.w(TAG, "onRequestCertificate - session not created");
-                return;
-            }
-            if (mCallback != null && true) {
-                mCallback.onRequestCertificate(mIAppServiceId, host, port);
-            }
-        }
-    }
 }

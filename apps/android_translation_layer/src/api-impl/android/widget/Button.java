@@ -52,6 +52,9 @@ public class Button extends TextView {
 	 * delivers it, so the touch is AOSP's: View.onTouchEvent() presses and clicks */
 	@Override
 	public boolean onTouchEvent(MotionEvent event) {
+		// Compound controls use View's touch-to-click path for Java listeners.
+		if (this instanceof CompoundButton && hasOnClickListeners())
+			return super.onTouchEvent(event);
 		if (event.getActionMasked() == MotionEvent.ACTION_DOWN)
 			touchOnGtkPath = native_gtkEventReaches();
 		if (!touchOnGtkPath)
@@ -79,7 +82,10 @@ public class Button extends TextView {
 	 * (in points) follows gtk-xft-dpi, which Android's sp do not */
 	@Override
 	protected void applyNativeTextSize(float size) {
-		gtk(() -> native_setTextSize(widget, size));
+		if (this instanceof CompoundButton)
+			super.applyNativeTextSize(size);
+		else
+			gtk(() -> native_setTextSize(widget, size));
 	}
 
 	private native void native_setTextSize(long widget, float size);

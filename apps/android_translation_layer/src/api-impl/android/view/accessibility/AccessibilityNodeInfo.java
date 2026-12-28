@@ -4212,8 +4212,7 @@ public class AccessibilityNodeInfo implements Parcelable {
 			throw new IllegalStateException(
 			    "Cannot link a node to a view that is not attached to a window.");
 		}
-		/* AOSP links the node to the window's direct accessibility connection; ATL has none, the node stays
-		 * without a connection (what a node of a view answers when nobody asks over a connection) */
+		setConnectionId(AccessibilityInteractionClient.connect(view, this));
 	}
 
 	/**
@@ -4241,7 +4240,7 @@ public class AccessibilityNodeInfo implements Parcelable {
 	}
 
 	private static boolean usingDirectConnection(int connectionId) {
-		return false; // no direct accessibility connection in ATL
+		return AccessibilityInteractionClient.isDirect(connectionId);
 	}
 
 	/**

@@ -37,6 +37,10 @@ public class InstrumentationTest extends TestCase {
 	}
 
 	public void testPerformanceSnapshotsMergeWithTypedResults() {
+		for (String key : new String[]{"atl.test.process", "atl.activity.native"}) {
+			String library = System.getProperty(key);
+			if (library != null) System.load(library);
+		}
 		Instrumentation test = new Instrumentation();
 		assertFalse(test.isProfiling());
 		test.startProfiling();

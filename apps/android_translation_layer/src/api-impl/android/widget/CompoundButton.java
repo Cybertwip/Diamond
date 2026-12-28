@@ -11,7 +11,7 @@ import android.util.AttributeSet;
 import com.android.internal.R;
 
 public abstract class CompoundButton extends Button implements Checkable {
-	Drawable button_drawable = null;
+	Drawable button_drawable;
 	public Drawable mButtonDrawable; // directly accessed by androidx
 
 	private static final int[] CHECKED_STATE_SET = {R.attr.state_checked};
@@ -78,13 +78,16 @@ public abstract class CompoundButton extends Button implements Checkable {
 			setMeasuredDimension(resolveSizeAndState(getMeasuredWidth() + extra, widthMeasureSpec, 0), getMeasuredHeightAndState());
 	}
 
-	/* AOSP: a click toggles the button. The shown GtkSwitch toggles itself; a switch the app
-	 * draws gets its clicks through onTouchEvent() -> performClick() like on AOSP, which clicks
-	 * only clickable views (the switch of a SwitchPreference is not: the row toggles it) */
+	/* A GtkCheckButton and the switch box have no GtkButton clicked
+	 * signal. A registered Java listener uses the wrapper's touch dispatch. */
+	@Override
+	protected void nativeSetOnClickListener(long widget) {
+		nativeSetOnTouchListener(widget);
+	}
+
 	@Override
 	public boolean performClick() {
-		if (mDrawsItself && isClickable())
-			toggle();
+		toggle();
 		return super.performClick();
 	}
 
@@ -170,13 +173,22 @@ public abstract class CompoundButton extends Button implements Checkable {
 		setChecked(!isChecked());
 	}
 
-	// following methods are overridden to prevent calling incompatible methods from superclasses
 	@Override
-	public void setOnClickListener(final OnClickListener l) {}
+	public void setOnClickListener(final OnClickListener l) {
+		super.setOnClickListener(l);
+	}
+
 	@Override
-	public void setTextColor(int color) {}
+	public void setTextColor(int color) {
+		super.setTextColor(color);
+	}
+
 	@Override
-	protected void applyNativeTextSize(float size) {}
+	protected void applyNativeTextSize(float size) {
+		// GtkCheckButton only creates its label when it receives text.
+		if (!(this instanceof CheckBox || this instanceof RadioButton) || mText != null && mText.length() != 0)
+			super.applyNativeTextSize(size);
+	}
 	/* the text as set, like AOSP's TextView.mText; no initializer, as Button's constructor sets the
 	 * text from the attributes before the fields of this class are initialized */
 	private CharSequence mText;
@@ -184,7 +196,13 @@ public abstract class CompoundButton extends Button implements Checkable {
 	@Override
 	public void setText(CharSequence text) {
 		mText = text == null ? "" : text;
-		gtk(() -> native_setText(widget, mText.toString()));
+		String label = mText.toString();
+		gtk(() -> native_setText(widget, label));
+		if ((this instanceof CheckBox || this instanceof RadioButton) && !label.isEmpty()) {
+			applyNativeTextSize(getTextSize());
+			if (getMaxLines() != Integer.MAX_VALUE)
+				updateLines();
+		}
 	}
 
 	@Override
@@ -208,7 +226,7 @@ public abstract class CompoundButton extends Button implements Checkable {
 
 	private void applyButtonTint() {
 		if (button_drawable != null && (mButtonTintList != null || mButtonTintMode != null)) {
-			button_drawable = button_drawable.mutate();
+			button_drawable = mButtonDrawable = button_drawable.mutate();
 			if (mButtonTintList != null)
 				button_drawable.setTintList(mButtonTintList);
 			if (mButtonTintMode != null)
@@ -217,8 +235,10 @@ public abstract class CompoundButton extends Button implements Checkable {
 	}
 
 	public void setButtonDrawable(Drawable drawable) {
-		button_drawable = drawable;
+		button_drawable = mButtonDrawable = drawable;
 		applyButtonTint();
+		requestLayout();
+		invalidate();
 	}
 
 	/* AOSP CompoundButton.setButtonDrawable(int): resource 0 clears the drawable; the same resource is not reloaded */
@@ -246,7 +266,14 @@ public abstract class CompoundButton extends Button implements Checkable {
 	}
 
 	@Override
-	public void setCompoundDrawables(Drawable left, Drawable top, Drawable right, Drawable bottom) {}
+	public void setCompoundDrawables(Drawable left, Drawable top, Drawable right, Drawable bottom) {
+		super.setCompoundDrawables(left, top, right, bottom);
+	}
+
+	@Override
+	protected void updateNativeCompoundDrawables() {
+		updateCompoundOverlay();
+	}
 
 	public PorterDuff.Mode getButtonTintMode() {
 		return mButtonTintMode;

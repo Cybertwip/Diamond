@@ -1,29 +1,66 @@
 package android.telecom;
 
+import android.app.Notification;
+import android.app.NotificationManager;
+import android.app.role.RoleManager;
+import android.content.Context;
+import android.net.Uri;
+import android.os.Bundle;
 import android.os.OutcomeReceiver;
+import android.service.notification.StatusBarNotification;
 import java.util.Objects;
 import java.util.concurrent.Executor;
 
-/* AOSP telecomm/framework/java/android/telecom/TelecomManager.java: ATL has no telecom service, the answers are
- * those of the branch where getTelecomService() returns null */
+/** App-scoped self-managed accounts backed by the app's own ConnectionService. */
 public class TelecomManager {
-	/* AOSP: null without ITelecomService */
-	public String getDefaultDialerPackage() {
-		return null;
+	public static final String EXTRA_PHONE_ACCOUNT_HANDLE = "android.telecom.extra.PHONE_ACCOUNT_HANDLE";
+	public static final String EXTRA_START_CALL_WITH_VIDEO_STATE = "android.telecom.extra.START_CALL_WITH_VIDEO_STATE";
+	public static final String EXTRA_INCOMING_VIDEO_STATE = "android.telecom.extra.INCOMING_VIDEO_STATE";
+	public static final String EXTRA_INCOMING_CALL_EXTRAS = "android.telecom.extra.INCOMING_CALL_EXTRAS";
+	public static final String EXTRA_OUTGOING_CALL_EXTRAS = "android.telecom.extra.OUTGOING_CALL_EXTRAS";
+	public static final String METADATA_INCLUDE_SELF_MANAGED_CALLS = "android.telecom.INCLUDE_SELF_MANAGED_CALLS";
+
+	private final LocalTelecom local;
+
+	public TelecomManager() {
+		local = LocalTelecom.get(android.app.ActivityThread.currentApplication());
 	}
 
-	/* the methods below are AOSP's with getTelecomService() == null: "if (service != null)" skips the call */
-	public void registerPhoneAccount(PhoneAccount account) {}
+	TelecomManager(LocalTelecom local) {
+		this.local = local;
+	}
 
-	public void unregisterPhoneAccount(PhoneAccountHandle accountHandle) {}
+	public String getDefaultDialerPackage() {
+		RoleManager roles = local.context.getSystemService(RoleManager.class);
+		return roles != null && roles.isRoleHeld(RoleManager.ROLE_DIALER) ? local.context.getPackageName() : null;
+	}
 
-	public void addNewIncomingCall(PhoneAccountHandle phoneAccount, android.os.Bundle extras) {}
+	public void registerPhoneAccount(PhoneAccount account) {
+		local.register(Objects.requireNonNull(account));
+	}
+
+	public void unregisterPhoneAccount(PhoneAccountHandle handle) {
+		local.unregister(Objects.requireNonNull(handle));
+	}
+
+	public void addNewIncomingCall(PhoneAccountHandle handle, Bundle extras) {
+		Bundle request = extras == null ? new Bundle() : new Bundle(extras);
+		local.request(handle, request.getParcelable(EXTRA_INCOMING_CALL_ADDRESS), request, true);
+	}
 
 	/* AOSP placeCall() -> TelecomServiceImpl.placeCall(): CALL_PHONE (or CALL_PRIVILEGED), else SecurityException; then
 	 * Telecom places the call. ATL hands the number to the desktop's dialer (tel: link, OpenURI portal), as an
 	 * ACTION_CALL intent (Context.startActivity()) */
 	public void placeCall(android.net.Uri address, android.os.Bundle extras) {
-		android.content.Context context = android.app.ActivityThread.currentApplication();
+		Context context = local.context;
+		if (address != null && extras != null) {
+			PhoneAccountHandle handle = extras.getParcelable(EXTRA_PHONE_ACCOUNT_HANDLE);
+			PhoneAccount account = local.account(handle);
+			if (account != null && account.isSelfManaged()) {
+				local.request(handle, address, extras, false);
+				return;
+			}
+		}
 		if (context.checkSelfPermission(android.Manifest.permission.CALL_PHONE) != android.content.pm.PackageManager.PERMISSION_GRANTED
 		    && context.checkSelfPermission("android.permission.CALL_PRIVILEGED") != android.content.pm.PackageManager.PERMISSION_GRANTED)
 			throw new SecurityException("Package " + context.getPackageName() + " is not allowed to place phone calls");
@@ -40,7 +77,9 @@ public class TelecomManager {
 
 	// The modem reports call state without granting this process control of the call.
 	public int getCallState() {
-		return android.telephony.TelephonyManager.getDefault().getCallState();
+		int state = local.callState();
+		return state == android.telephony.TelephonyManager.CALL_STATE_IDLE
+				? android.telephony.TelephonyManager.getDefault().getCallState() : state;
 	}
 
 	public boolean isInCall() {
@@ -48,32 +87,50 @@ public class TelecomManager {
 	}
 
 	public boolean endCall() {
-		return false;
+		// Android reserves the legacy endCall operation on self-managed calls for the system.
+		if (local.context.checkSelfPermission("android.permission.ANSWER_PHONE_CALLS")
+				!= android.content.pm.PackageManager.PERMISSION_GRANTED
+				|| local.context.checkSelfPermission("android.permission.MODIFY_PHONE_STATE")
+				!= android.content.pm.PackageManager.PERMISSION_GRANTED) return false;
+		return local.endCall();
 	}
 
 	public PhoneAccount getPhoneAccount(PhoneAccountHandle account) {
-		return null;
+		return local.account(account);
 	}
 
 	public java.util.List<PhoneAccountHandle> getCallCapablePhoneAccounts() {
-		return new java.util.ArrayList<PhoneAccountHandle>();
+		return local.handles(false, null);
 	}
 
 	public java.util.List<PhoneAccountHandle> getOwnSelfManagedPhoneAccounts() {
-		return new java.util.ArrayList<PhoneAccountHandle>();
+		return local.handles(true, null);
 	}
 
 	public PhoneAccountHandle getDefaultOutgoingPhoneAccount(String uriScheme) {
-		return null;
+		java.util.List<PhoneAccountHandle> choices = local.handles(false, uriScheme);
+		return choices.size() == 1 ? choices.get(0) : null;
 	}
 
-	public void cancelMissedCallsNotification() {}
+	public void cancelMissedCallsNotification() {
+		if (!local.context.getPackageName().equals(getDefaultDialerPackage())
+				&& local.context.checkSelfPermission("android.permission.MODIFY_PHONE_STATE")
+				!= android.content.pm.PackageManager.PERMISSION_GRANTED) return;
+		NotificationManager manager = local.context.getSystemService(NotificationManager.class);
+		if (manager == null) return;
+		for (StatusBarNotification sbn : manager.getActiveNotifications()) {
+			if (local.context.getPackageName().equals(sbn.getPackageName())
+					&& Notification.CATEGORY_MISSED_CALL.equals(sbn.getNotification().category))
+				manager.cancel(sbn.getTag(), sbn.getId());
+		}
+	}
+
 	public boolean isIncomingCallPermitted(PhoneAccountHandle phoneAccountHandle) {
-		return false;
+		return local.permitted(phoneAccountHandle, true);
 	}
 
 	public boolean isOutgoingCallPermitted(PhoneAccountHandle phoneAccountHandle) {
-		return false;
+		return local.permitted(phoneAccountHandle, false);
 	}
 
 	/* AOSP: null checks, then IllegalStateException when getTelecomService() is null */

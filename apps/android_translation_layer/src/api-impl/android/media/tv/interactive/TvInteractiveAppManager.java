@@ -1,14 +1,90 @@
 package android.media.tv.interactive;
 
-/* AOSP frameworks/base/media/java/android/media/tv/interactive/TvInteractiveAppManager.java (public API surface; no backing service in ATL, bodies follow the AOSP no-service path) */
+import android.app.ActivityThread;
+import android.content.Context;
+import android.media.tv.TvServiceConnection;
+import android.os.Bundle;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.WeakHashMap;
+import java.util.Objects;
+import java.util.concurrent.Executor;
+
 public final class TvInteractiveAppManager {
-    public java.util.List<android.media.tv.interactive.AppLinkInfo> getAppLinkInfoList() { return new java.util.ArrayList<>(); }
-    public java.util.List<android.media.tv.interactive.TvInteractiveAppServiceInfo> getTvInteractiveAppServiceList() { return new java.util.ArrayList<>(); }
-    public void registerAppLinkInfo(String arg0, android.media.tv.interactive.AppLinkInfo arg1) {  }
-    public void registerCallback(java.util.concurrent.Executor arg0, android.media.tv.interactive.TvInteractiveAppManager.TvInteractiveAppCallback arg1) {  }
-    public void sendAppLinkCommand(String arg0, android.os.Bundle arg1) {  }
-    public void unregisterAppLinkInfo(String arg0, android.media.tv.interactive.AppLinkInfo arg1) {  }
-    public void unregisterCallback(android.media.tv.interactive.TvInteractiveAppManager.TvInteractiveAppCallback arg0) {  }
+    private final Context context;
+
+    public TvInteractiveAppManager() { this(null); }
+
+    private TvInteractiveAppManager(Context context) { this.context = context; }
+
+    private Context context() {
+        return context == null ? ActivityThread.currentApplication() : context;
+    }
+
+    /** @hide Only offer the manager for a local provider with valid service metadata. */
+    public static TvInteractiveAppManager forContext(Context context) {
+        TvInteractiveAppManager manager = new TvInteractiveAppManager(context);
+        return manager.getTvInteractiveAppServiceList().isEmpty() ? null : manager;
+    }
+
+    private static final WeakHashMap<TvInteractiveAppManager, Boolean> listeners = new WeakHashMap<>();
+    private final TvServiceConnection.Catalog<TvInteractiveAppServiceInfo, TvInteractiveAppCallback> services =
+            new TvServiceConnection.Catalog<>(TvInteractiveAppService.class, TvInteractiveAppServiceInfo::new,
+                    TvInteractiveAppCallback::onInteractiveAppServiceAdded,
+                    TvInteractiveAppCallback::onInteractiveAppServiceRemoved);
+
+    public List<TvInteractiveAppServiceInfo> getTvInteractiveAppServiceList() {
+        return services.list(context());
+    }
+
+    public void registerCallback(Executor executor, TvInteractiveAppCallback callback) {
+        Objects.requireNonNull(callback);
+        Objects.requireNonNull(executor);
+        getTvInteractiveAppServiceList();
+        services.callbacks.add(callback, executor);
+        synchronized (listeners) {
+            listeners.put(this, Boolean.TRUE);
+        }
+    }
+
+    public void unregisterCallback(TvInteractiveAppCallback callback) {
+        services.callbacks.remove(callback);
+    }
+
+    static void stateChanged(String serviceId, int type, int state, int error) {
+        List<TvInteractiveAppManager> snapshot;
+        synchronized (listeners) {
+            snapshot = new ArrayList<>(listeners.keySet());
+        }
+        for (TvInteractiveAppManager manager : snapshot) {
+            if (manager.services.contains(serviceId)) {
+                manager.services.callbacks.dispatch(
+                        cb -> cb.onTvInteractiveAppServiceStateChanged(serviceId, type, state, error));
+            }
+        }
+    }
+
+    public void sendAppLinkCommand(String serviceId, Bundle command) {
+        Bundle copy = new Bundle(command);
+        TvServiceConnection.send(context(), TvInteractiveAppService.class,
+                serviceId, service -> service.onAppLinkCommand(copy));
+    }
+
+    public List<AppLinkInfo> getAppLinkInfoList() { return new java.util.ArrayList<>(); }
+
+    public void registerAppLinkInfo(String serviceId, AppLinkInfo link) {
+        Objects.requireNonNull(link);
+        TvServiceConnection.send(context(), TvInteractiveAppService.class,
+                serviceId, service -> service.onRegisterAppLinkInfo(link));
+    }
+
+    public void unregisterAppLinkInfo(String serviceId, AppLinkInfo link) {
+        Objects.requireNonNull(link);
+        TvServiceConnection.send(context(), TvInteractiveAppService.class,
+                serviceId, service -> service.onUnregisterAppLinkInfo(link));
+    }
+
     public static final String ACTION_APP_LINK_COMMAND = "android.media.tv.interactive.action.APP_LINK_COMMAND";
     public static final String APP_LINK_KEY_BACK_URI = "back_uri";
     public static final String APP_LINK_KEY_CLASS_NAME = "class_name";

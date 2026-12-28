@@ -244,6 +244,8 @@ public interface SurfaceHolder {
 	 */
 	public Canvas lockCanvas();
 
+	default Canvas lockHardwareCanvas() { return lockCanvas(); }
+
 	/**
 	 * Just like {@link #lockCanvas()} but allows specification of a dirty rectangle.
 	 * Every

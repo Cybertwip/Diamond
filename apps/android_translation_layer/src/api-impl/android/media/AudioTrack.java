@@ -134,6 +134,7 @@ public class AudioTrack implements AudioRouting {
 		mConfiguredAudioAttributes = new AudioAttributes.Builder().setLegacyStreamType(streamType).build();
 		mPlaybackRate = sampleRateInHz;
 		native_constructor(streamType, sampleRateInHz, channelMask, channelCount, encoding, bufferSizeInBytes, mode);
+		playbackOutput.configure(streamType, bufferSizeInFrames, sampleRateInHz);
 		startThresholdInFrames = bufferSizeInFrames;
 		if (pcm_handle != 0 && mode == MODE_STATIC)
 			staticBuffer = new StaticBuffer(bufferSizeInBytes, frameSize(), encoding);

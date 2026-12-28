@@ -5,7 +5,7 @@
 
 #include "WrapperWidget.h"
 
-#include "../generated_headers/android_widget_Button.h"
+#include "../generated_headers/android_widget_DatePicker.h"
 
 JNIEXPORT jlong JNICALL Java_android_widget_DatePicker_native_1constructor(JNIEnv *env, jobject this, jobject context, jobject attrs)
 {
@@ -60,7 +60,11 @@ JNIEXPORT jint JNICALL Java_android_widget_DatePicker_nativeGetDay(JNIEnv *env, 
 JNIEXPORT void JNICALL Java_android_widget_DatePicker_nativeUpdateDate(JNIEnv *env, jobject this, jlong widget_ptr, jint year, jint month, jint day)
 {
 	GtkCalendar *calendar = _PTR(widget_ptr);
-	gtk_calendar_set_year(calendar, year);
-	gtk_calendar_set_month(calendar, month);
-	gtk_calendar_set_day(calendar, day);
+	/* Setting year first fails when leaving February 29 for a non-leap year.
+	 * Change all components together so listeners only see the final date. */
+	GDateTime *date = g_date_time_new_local(year, month + 1, day, 12, 0, 0);
+	if (date) {
+		gtk_calendar_select_day(calendar, date);
+		g_date_time_unref(date);
+	}
 }

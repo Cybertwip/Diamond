@@ -10,6 +10,7 @@
 #include "android_view_SurfaceView.h"
 
 G_DEFINE_TYPE(SurfaceViewWidget, surface_view_widget, GTK_TYPE_WIDGET)
+G_LOCK_DEFINE_STATIC(canvas_posts);
 
 static void surface_view_widget_init(SurfaceViewWidget *surface_view_widget)
 {
@@ -85,15 +86,30 @@ static void surface_view_widget_snapshot(GtkWidget *widget, GdkSnapshot *snapsho
 			snapshot_layer(snapshot, &g_array_index(surface_view_widget->layers, struct surface_view_layer, i), scale_x, scale_y);
 		gtk_snapshot_pop(snapshot);
 	}
+	if (surface_view_widget->current_node) {
+		gtk_snapshot_push_clip(snapshot, &GRAPHENE_RECT_INIT(0, 0, gtk_widget_get_width(widget), gtk_widget_get_height(widget)));
+		int width = g_atomic_int_get(&surface_view_widget->buffer_width);
+		int height = g_atomic_int_get(&surface_view_widget->buffer_height);
+		if (width > 0 && height > 0) {
+			gtk_snapshot_save(snapshot);
+			gtk_snapshot_scale(snapshot, (float)gtk_widget_get_width(widget) / width, (float)gtk_widget_get_height(widget) / height);
+		}
+		gtk_snapshot_append_node(snapshot, surface_view_widget->current_node);
+		if (width > 0 && height > 0) gtk_snapshot_restore(snapshot);
+		gtk_snapshot_pop(snapshot);
+	}
 #if (GTK_MAJOR_VERSION >= 4 && GTK_MINOR_VERSION >= 22)
 	/* with direct EGL, only punch a hole when nothing (e.g. MediaCodec) gave us a texture to draw */
-	if (getenv("ATL_DIRECT_EGL") && !surface_view_widget->texture && !surface_view_widget->layers) {
+	if (getenv("ATL_DIRECT_EGL") && !surface_view_widget->texture && !surface_view_widget->layers && !surface_view_widget->current_node) {
 		graphene_rect_t bounds = GRAPHENE_RECT_INIT(0, 0, gtk_widget_get_width(widget), gtk_widget_get_height(widget));
 		/* the exact color doesn't really matter with GSK_PORTER_DUFF_CLEAR */
 		GskRenderNode *hole = gsk_color_node_new(&(GdkRGBA){0, 0, 0, 0}, &bounds);
 		GskRenderNode *mask = gsk_color_node_new(&(GdkRGBA){1, 1, 1, 1}, &bounds);
 		GskRenderNode *holepunch = gsk_composite_node_new(hole, mask, GSK_PORTER_DUFF_CLEAR);
 		gtk_snapshot_append_node(snapshot, holepunch);
+		gsk_render_node_unref(holepunch);
+		gsk_render_node_unref(mask);
+		gsk_render_node_unref(hole);
 		return;
 	}
 #endif
@@ -132,6 +148,8 @@ static void surface_view_widget_dispose(GObject *object)
 		surface_view_widget->texture = NULL;
 	}
 	g_clear_pointer(&surface_view_widget->layers, g_array_unref);
+	g_clear_pointer(&surface_view_widget->current_node, gsk_render_node_unref);
+	g_clear_pointer(&surface_view_widget->pending_node, gsk_render_node_unref);
 	G_OBJECT_CLASS(surface_view_widget_parent_class)->dispose(object);
 }
 
@@ -176,16 +194,13 @@ void surface_view_widget_set_layers(SurfaceViewWidget *surface_view_widget, GArr
 	gtk_widget_queue_draw(GTK_WIDGET(surface_view_widget));
 }
 
-void surface_view_widget_set_texture(SurfaceViewWidget *surface_view_widget, GdkTexture *texture, gboolean needs_flip)
+static void invalidate_frame(SurfaceViewWidget *surface_view_widget)
 {
-	if (surface_view_widget->texture)
-		g_object_unref(surface_view_widget->texture);
-	surface_view_widget->texture = texture;
-	surface_view_widget->needs_flip = needs_flip;
 	gtk_widget_queue_draw(GTK_WIDGET(surface_view_widget));
 	/* A parent drawn from Java (Compose's AndroidViewHolder) keeps what it recorded of this widget until
 	 * the view tree tells it otherwise; on Android the surface is composited on its own instead */
-	GtkWidget *wrapper = gtk_widget_get_parent(gtk_widget_get_parent(GTK_WIDGET(surface_view_widget))); // dummy -> graphics offload -> wrapper
+	GtkWidget *offload = gtk_widget_get_parent(GTK_WIDGET(surface_view_widget));
+	GtkWidget *wrapper = offload ? gtk_widget_get_parent(offload) : NULL;
 	if (WRAPPER_IS_WIDGET(wrapper)) {
 		JNIEnv *env = get_jni_env();
 		jobject view = (*env)->NewLocalRef(env, WRAPPER_WIDGET(wrapper)->jobj);
@@ -194,6 +209,21 @@ void surface_view_widget_set_texture(SurfaceViewWidget *surface_view_widget, Gdk
 			(*env)->DeleteLocalRef(env, view);
 		}
 	}
+}
+
+void surface_view_widget_set_texture(SurfaceViewWidget *view, GdkTexture *texture, gboolean needs_flip)
+{
+	/* A texture posted after a canvas wins even when its idle callback is still pending. */
+	G_LOCK(canvas_posts);
+	GskRenderNode *stale = g_steal_pointer(&view->pending_node);
+	view->pending_canvas = FALSE;
+	G_UNLOCK(canvas_posts);
+	g_clear_pointer(&stale, gsk_render_node_unref);
+	g_clear_pointer(&view->current_node, gsk_render_node_unref);
+	g_clear_object(&view->texture);
+	view->texture = texture;
+	view->needs_flip = needs_flip;
+	invalidate_frame(view);
 }
 
 // ---
@@ -292,31 +322,50 @@ JNIEXPORT jlong JNICALL Java_android_view_SurfaceView_native_1createSnapshot(JNI
 	return _INTPTR(gtk_snapshot_new());
 }
 
-extern GtkWindow *window;
+JNIEXPORT void JNICALL Java_android_view_SurfaceView_nativeSetBufferSize(JNIEnv *env, jclass class, jlong widget, jint width, jint height)
+{
+	SurfaceViewWidget *view = widget ? surface_view_widget_of(_PTR(widget)) : NULL;
+	if (!view) return;
+	g_atomic_int_set(&view->buffer_width, width);
+	g_atomic_int_set(&view->buffer_height, height);
+	gtk_widget_queue_draw(GTK_WIDGET(view));
+}
+
+/* Render through the window's existing GSK renderer. Never create a renderer
+ * or read the widget hierarchy on the application's rendering thread. */
+static gboolean present_canvas(gpointer data)
+{
+	SurfaceViewWidget *view = data;
+	G_LOCK(canvas_posts);
+	GskRenderNode *node = g_steal_pointer(&view->pending_node);
+	gboolean pending = view->pending_canvas;
+	view->pending_canvas = view->scheduled_canvas = FALSE;
+	G_UNLOCK(canvas_posts);
+	if (pending) {
+		g_clear_object(&view->texture);
+		g_clear_pointer(&view->current_node, gsk_render_node_unref);
+		view->current_node = node; // an empty snapshot clears the previous frame
+		invalidate_frame(view);
+	}
+	return G_SOURCE_REMOVE;
+}
 
 JNIEXPORT void JNICALL Java_android_view_SurfaceView_native_1postSnapshot(JNIEnv *env, jclass class, jlong surface_view, jlong snapshot_ptr)
 {
-	GtkWidget *view = GTK_WIDGET(_PTR(surface_view));
-	SurfaceViewWidget *surface_view_widget = SURFACE_VIEW_WIDGET(gtk_widget_get_first_child(view));
-	GtkSnapshot *snapshot = GTK_SNAPSHOT(_PTR(snapshot_ptr));
-	static GType renderer_type = 0;
-	if (!renderer_type) {
-		// Use same renderer type as for onscreen rendering.
-		GdkSurface *surface = gdk_surface_new_toplevel(gdk_display_get_default());
-		GskRenderer *renderer = gsk_renderer_new_for_surface(surface);
-		renderer_type = G_OBJECT_TYPE(renderer);
-		gsk_renderer_unrealize(renderer);
-		g_object_unref(renderer);
-		gdk_surface_destroy(surface);
+	GskRenderNode *node = gtk_snapshot_free_to_node(_PTR(snapshot_ptr));
+	SurfaceViewWidget *view = surface_view ? surface_view_widget_of(_PTR(surface_view)) : NULL;
+	if (!view) {
+		g_clear_pointer(&node, gsk_render_node_unref);
+		return;
 	}
-	GskRenderer *renderer = g_object_new(renderer_type, NULL);
-	gsk_renderer_realize(renderer, NULL, NULL);
-	GskRenderNode *node = gtk_snapshot_free_to_node(snapshot);
-	graphene_rect_t bounds = GRAPHENE_RECT_INIT(0, 0, gtk_widget_get_width(view), gtk_widget_get_height(view));
-	GdkTexture *texture = gsk_renderer_render_texture(renderer, node, &bounds);
-	gsk_render_node_unref(node);
-	gsk_renderer_unrealize(renderer);
-	g_object_unref(renderer);
-
-	surface_view_widget_set_texture(surface_view_widget, texture, FALSE);
+	G_LOCK(canvas_posts);
+	GskRenderNode *stale = view->pending_node;
+	view->pending_node = node;
+	view->pending_canvas = TRUE;
+	gboolean schedule = !view->scheduled_canvas;
+	view->scheduled_canvas = TRUE;
+	G_UNLOCK(canvas_posts);
+	g_clear_pointer(&stale, gsk_render_node_unref);
+	if (schedule)
+		g_idle_add_full(G_PRIORITY_HIGH_IDLE, present_canvas, g_object_ref(view), g_object_unref);
 }

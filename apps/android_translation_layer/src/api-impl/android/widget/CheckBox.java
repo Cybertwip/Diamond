@@ -21,7 +21,10 @@ public class CheckBox extends CompoundButton {
 		super(context, attrs, defStyleAttr, defStyleRes);
 	}
 
-	public void setLines(int lines) {}
+	@Override
+	public void setLines(int lines) {
+		super.setLines(lines);
+	}
 
 	@Override
 	protected native long native_constructor(Context context, AttributeSet attrs);
@@ -32,13 +35,20 @@ public class CheckBox extends CompoundButton {
 	@Override
 	protected native boolean native_isChecked();
 
-	// following methods are overridden to prevent calling incompatible methods from superclasses
 	@Override
-	public void setOnClickListener(final OnClickListener l) {}
+	public void setOnClickListener(final OnClickListener l) {
+		super.setOnClickListener(l);
+	}
+
 	@Override
-	public void setTextColor(int color) {}
+	public void setTextColor(int color) {
+		super.setTextColor(color);
+	}
+
 	@Override
-	protected void applyNativeTextSize(float size) {}
+	protected void applyNativeTextSize(float size) {
+		super.applyNativeTextSize(size);
+	}
 
 	@Override
 	public native void native_setText(long widget, String text);

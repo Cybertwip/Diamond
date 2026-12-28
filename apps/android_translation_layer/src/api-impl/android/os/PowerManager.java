@@ -1,6 +1,9 @@
 package android.os;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
@@ -148,10 +151,6 @@ public final class PowerManager {
 	public static final int ON_AFTER_RELEASE = 0x20000000;
 	public static final int RELEASE_FLAG_WAIT_FOR_NO_PROXIMITY = 1 << 0;
 
-	/* AOSP PowerManager thermal API (THERMAL_STATUS_* = Temperature.THROTTLING_*). ATL has no ThermalManagerService:
-	 * the status is NONE (a device that is not throttled), the headroom is NaN as documented for a device without
-	 * the HAL ("NaN if not supported"), listeners are kept but never called, and the sustained performance mode
-	 * is off (config_sustainedPerformanceModeSupported is false in AOSP's config.xml) */
 	public static final int THERMAL_STATUS_NONE = 0;
 	public static final int THERMAL_STATUS_LIGHT = 1;
 	public static final int THERMAL_STATUS_MODERATE = 2;
@@ -164,37 +163,120 @@ public final class PowerManager {
 		void onThermalStatusChanged(int status);
 	}
 
-	private final java.util.Map<OnThermalStatusChangedListener, java.util.concurrent.Executor> mThermalListeners = new java.util.HashMap<>();
-
-	public int getCurrentThermalStatus() {
-		return THERMAL_STATUS_NONE;
+	private static final class SystemSensors {
+		static final ThermalState instance = new ThermalState(new java.io.File("/sys/class/thermal"));
 	}
+
+	private static final class ThermalDispatch {
+		// Never let an app's direct executor delay wake lock expirations.
+		static final ScheduledThreadPoolExecutor timer = new ScheduledThreadPoolExecutor(1, task -> {
+			Thread thread = new Thread(task, "ThermalMonitor");
+			thread.setDaemon(true);
+			return thread;
+		});
+		static {
+			timer.setRemoveOnCancelPolicy(true);
+			timer.setKeepAliveTime(15, TimeUnit.SECONDS);
+			timer.allowCoreThreadTimeOut(true);
+		}
+	}
+
+	private final ThermalState thermal;
+	private final Map<OnThermalStatusChangedListener, Subscription> statuses = new HashMap<>();
+	private final Map<OnThermalHeadroomChangedListener, Subscription> headrooms = new HashMap<>();
+	private ScheduledFuture<?> watcher;
+	private ThermalState.Sample lastDelivery;
+
+	public PowerManager() { this(SystemSensors.instance); }
+	PowerManager(ThermalState thermal) { this.thermal = thermal; }
+
+	private static final class Subscription {
+		final Executor executor;
+		volatile boolean active = true;
+		Subscription(Executor executor) { this.executor = Objects.requireNonNull(executor); }
+		void dispatch(Runnable callback) {
+			try {
+				executor.execute(() -> { if (active) callback.run(); });
+			} catch (RuntimeException e) {
+				android.util.Log.w("PowerManager", "Thermal listener failed", e);
+			}
+		}
+	}
+
+	private ThermalState.Sample reading() { return thermal.sample(SystemClock.elapsedRealtime()); }
+
+	private <T> void subscribe(Map<T, Subscription> listeners, T listener, Executor executor,
+	                         java.util.function.Consumer<ThermalState.Sample> initial) {
+		Objects.requireNonNull(listener);
+		Subscription sub = new Subscription(executor);
+		ThermalState.Sample sample;
+		synchronized (statuses) {
+			if (listeners.containsKey(listener)) throw new IllegalArgumentException("Listener already registered");
+			listeners.put(listener, sub);
+			sample = reading();
+			if (watcher == null) {
+				lastDelivery = sample;
+				watcher = ThermalDispatch.timer.scheduleWithFixedDelay(this::poll, 2, 2, TimeUnit.SECONDS);
+			}
+		}
+		sub.dispatch(() -> initial.accept(sample));
+	}
+
+	private <T> void unsubscribe(Map<T, Subscription> listeners, T listener) {
+		synchronized (statuses) {
+			Subscription sub = listeners.remove(Objects.requireNonNull(listener));
+			if (sub == null) throw new IllegalArgumentException("Listener was not added");
+			sub.active = false;
+			if (statuses.isEmpty() && headrooms.isEmpty()) {
+				watcher.cancel(false);
+				watcher = null;
+			}
+		}
+	}
+
+	private void poll() {
+		ThermalState.Sample next = reading();
+		Map<OnThermalStatusChangedListener, Subscription> changed = null;
+		Map<OnThermalHeadroomChangedListener, Subscription> levels = null;
+		synchronized (statuses) {
+			if (watcher == null || next.time <= lastDelivery.time) return;
+			if (lastDelivery.status != next.status && !statuses.isEmpty()) changed = new HashMap<>(statuses);
+			if (!headrooms.isEmpty() && (Float.compare(lastDelivery.headroom, next.headroom) != 0
+			    || Float.compare(lastDelivery.forecast(10), next.forecast(10)) != 0)) levels = new HashMap<>(headrooms);
+			lastDelivery = next;
+		}
+		if (changed != null)
+			changed.forEach((listener, sub) -> sub.dispatch(() -> listener.onThermalStatusChanged(next.status)));
+		if (levels != null)
+			levels.forEach((listener, sub) -> sub.dispatch(() -> deliverHeadroom(listener, next)));
+	}
+
+	private static void deliverHeadroom(OnThermalHeadroomChangedListener listener, ThermalState.Sample sample) {
+		if (!Float.isNaN(sample.headroom))
+			listener.onThermalHeadroomChanged(sample.headroom, sample.forecast(10), 10, sample.thresholds());
+	}
+
+	public int getCurrentThermalStatus() { return reading().status; }
 
 	public void addThermalStatusListener(OnThermalStatusChangedListener listener) {
-		java.util.Objects.requireNonNull(listener, "listener cannot be null");
-		addThermalStatusListener(Runnable::run, listener);
+		addThermalStatusListener(new HandlerExecutor(new Handler(Looper.getMainLooper())), listener);
 	}
 
-	public void addThermalStatusListener(java.util.concurrent.Executor executor, OnThermalStatusChangedListener listener) {
-		java.util.Objects.requireNonNull(listener, "listener cannot be null");
-		java.util.Objects.requireNonNull(executor, "executor cannot be null");
-		synchronized (mThermalListeners) {
-			if (mThermalListeners.containsKey(listener))
-				throw new IllegalArgumentException("Listener already registered: " + listener);
-			mThermalListeners.put(listener, executor);
-		}
+	public void addThermalStatusListener(Executor executor, OnThermalStatusChangedListener listener) {
+		subscribe(statuses, listener, executor, sample -> listener.onThermalStatusChanged(sample.status));
 	}
 
 	public void removeThermalStatusListener(OnThermalStatusChangedListener listener) {
-		java.util.Objects.requireNonNull(listener, "listener cannot be null");
-		synchronized (mThermalListeners) {
-			if (mThermalListeners.remove(listener) == null)
-				throw new IllegalArgumentException("Listener was not added");
-		}
+		unsubscribe(statuses, listener);
 	}
 
-	public float getThermalHeadroom(int forecastSeconds) {
-		return Float.NaN;
+	private long lastHeadroom = -1;
+	public synchronized float getThermalHeadroom(int forecastSeconds) {
+		long now = SystemClock.elapsedRealtime();
+		if (lastHeadroom >= 0 && now - lastHeadroom < 500) return Float.NaN;
+		float result = thermal.sample(now).forecast(forecastSeconds);
+		if (!Float.isNaN(result)) lastHeadroom = now;
+		return result;
 	}
 
 	public boolean isSustainedPerformanceModeSupported() {
@@ -248,44 +330,24 @@ public final class PowerManager {
 		return level == PARTIAL_WAKE_LOCK;
 	}
 
-	/* AOSP PowerManager.OnThermalHeadroomChangedListener; like the thermal status listeners the listeners are kept
-	 * and never called (no ThermalManagerService, never throttled) */
 	public interface OnThermalHeadroomChangedListener {
 		void onThermalHeadroomChanged(float headroom, float forecastHeadroom, int forecastSeconds,
 		                              java.util.Map<Integer, Float> thresholds);
 	}
 
-	private final java.util.Map<OnThermalHeadroomChangedListener, java.util.concurrent.Executor> mThermalHeadroomListeners =
-	    new java.util.HashMap<>();
-
 	public void addThermalHeadroomListener(OnThermalHeadroomChangedListener listener) {
-		java.util.Objects.requireNonNull(listener, "Thermal headroom listener cannot be null");
-		addThermalHeadroomListener(Runnable::run, listener);
+		addThermalHeadroomListener(new HandlerExecutor(new Handler(Looper.getMainLooper())), listener);
 	}
 
-	public void addThermalHeadroomListener(java.util.concurrent.Executor executor, OnThermalHeadroomChangedListener listener) {
-		java.util.Objects.requireNonNull(listener, "Thermal headroom listener cannot be null");
-		java.util.Objects.requireNonNull(executor, "Executor cannot be null");
-		synchronized (mThermalHeadroomListeners) {
-			if (mThermalHeadroomListeners.containsKey(listener))
-				throw new IllegalArgumentException("Thermal headroom listener already registered: " + listener);
-			mThermalHeadroomListeners.put(listener, executor);
-		}
+	public void addThermalHeadroomListener(Executor executor, OnThermalHeadroomChangedListener listener) {
+		subscribe(headrooms, listener, executor, sample -> deliverHeadroom(listener, sample));
 	}
 
 	public void removeThermalHeadroomListener(OnThermalHeadroomChangedListener listener) {
-		java.util.Objects.requireNonNull(listener, "Thermal headroom listener cannot be null");
-		synchronized (mThermalHeadroomListeners) {
-			if (mThermalHeadroomListeners.remove(listener) == null)
-				throw new IllegalArgumentException("Thermal headroom listener was not added");
-		}
+		unsubscribe(headrooms, listener);
 	}
 
-	/* AOSP getThermalHeadroomThresholds(): the map holds a status only if the manufacturer defined a threshold
-	 * for it (convertThresholdsToMap() drops NaN); without sensors there is none */
-	public java.util.Map<Integer, Float> getThermalHeadroomThresholds() {
-		return new android.util.ArrayMap<>();
-	}
+	public Map<Integer, Float> getThermalHeadroomThresholds() { return reading().thresholds(); }
 
 	/* AOSP getBatteryDischargePrediction(): null "if the device is powered, charging, or an error was
 	 * encountered"; a device without battery is powered */

@@ -67,10 +67,13 @@ public final class TvInteractiveAppServiceInfo implements Parcelable {
                 new Intent(TvInteractiveAppService.SERVICE_INTERFACE).setComponent(component);
         ResolveInfo resolveInfo = context.getPackageManager().resolveService(intent,
                 PackageManager.GET_SERVICES | PackageManager.GET_META_DATA);
-        if (resolveInfo == null) {
+        if (resolveInfo == null || resolveInfo.serviceInfo == null) {
             throw new IllegalArgumentException("Invalid component. Can't find the service.");
         }
 
+        // Preserve the service in ResolveInfo's parcel even when ATL created an empty activity.
+        resolveInfo = new ResolveInfo(resolveInfo);
+        resolveInfo.activityInfo = null;
         ComponentName componentName = new ComponentName(resolveInfo.serviceInfo.packageName,
                 resolveInfo.serviceInfo.name);
         String id;
@@ -204,15 +207,16 @@ public final class TvInteractiveAppServiceInfo implements Parcelable {
                         + XML_START_TAG_NAME + " tag for " + si.name);
             }
 
-            TypedArray sa = res.obtainAttributes(attrs,
-                    com.android.internal.R.styleable.TvInteractiveAppService);
-            CharSequence[] textArr = sa.getTextArray(
-                    com.android.internal.R.styleable.TvInteractiveAppService_supportedTypes);
-            for (CharSequence cs : textArr) {
-                types.add(cs.toString().toLowerCase());
+            try (TypedArray sa = res.obtainAttributes(attrs,
+                    com.android.internal.R.styleable.TvInteractiveAppService)) {
+                CharSequence[] textArr = sa.getTextArray(
+                        com.android.internal.R.styleable.TvInteractiveAppService_supportedTypes);
+                if (textArr == null) throw new IllegalStateException("Missing supported TV service types");
+                for (CharSequence cs : textArr) {
+                    if (cs == null) throw new IllegalStateException("Invalid TV service type");
+                    types.add(cs.toString().toLowerCase(java.util.Locale.ROOT));
+                }
             }
-
-            sa.recycle();
         } catch (IOException | XmlPullParserException e) {
             throw new IllegalStateException(
                     "Failed reading meta-data for " + si.packageName, e);

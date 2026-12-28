@@ -20,6 +20,7 @@ import android.annotation.NonNull;
 import android.annotation.SystemApi;
 import android.annotation.SdkConstant;
 import android.annotation.SdkConstant.SdkConstantType;
+import android.app.AppOpsManager;
 import android.atl.ATLLoadedApp;
 import android.atl.ATLLoadedAppManager;
 import android.content.ComponentName;
@@ -355,6 +356,11 @@ public class PackageManager {
 	public static final int INSTALL_REASON_DEVICE_SETUP = 3;
 	public static final int INSTALL_REASON_USER = 4;
 
+	public static final int INSTALL_SCENARIO_DEFAULT = 0;
+	public static final int INSTALL_SCENARIO_FAST = 1;
+	public static final int INSTALL_SCENARIO_BULK = 2;
+	public static final int INSTALL_SCENARIO_BULK_SECONDARY = 3;
+
 	/**
 	 * {@link PackageInfo} flag: return the
 	 * {@link PackageInfo#gids group ids} that are associated with an
@@ -594,6 +600,13 @@ public class PackageManager {
 	 * @hide
 	 */
 	public static final int INSTALL_ALLOW_DOWNGRADE = 0x00000080;
+
+	/** @hide */
+	public static final int INSTALL_GRANT_ALL_REQUESTED_PERMISSIONS = 0x00000100;
+	/** @hide */
+	public static final int INSTALL_DONT_KILL_APP = 0x00001000;
+	/** @hide */
+	public static final int INSTALL_ALL_WHITELIST_RESTRICTED_PERMISSIONS = 0x00400000;
 
 	/**
 	 * Flag parameter for
@@ -1763,13 +1776,13 @@ public class PackageManager {
 		return intent;
 	}
 
-	/* AOSP ApplicationPackageManager.getProperty(String, ComponentName) -> getPropertyAsUser(name, package, className):
-	 * ATL parses only the <property> elements of <application> (PackageParser.parseProperty), so a component's
-	 * property is never found and the lookup ends in NameNotFoundException, as for an undeclared one. */
 	public Property getProperty(String propertyName, ComponentName component) throws NameNotFoundException {
 		Objects.requireNonNull(component);
 		Objects.requireNonNull(propertyName);
-		throw new NameNotFoundException();
+		PackageParser.Package pkg = parsedPackage(component.getPackageName());
+		Property property = pkg == null ? null : pkg.componentProperty(propertyName, component.getClassName());
+		if (property == null) throw new NameNotFoundException(propertyName);
+		return property;
 	}
 
 	/* AOSP ApplicationPackageManager.getPackageInfo(VersionedPackage, int) -> getPackageInfoVersioned(): the package's
@@ -1815,15 +1828,17 @@ public class PackageManager {
 		return android.app.PendingIntent.getActivity(null, 0, launch, android.app.PendingIntent.FLAG_IMMUTABLE).getIntentSender();
 	}
 
-	/* AOSP PackageManager.isAutoRevokeWhitelisted(String) returns false */
+	/* PermissionManagerService treats MODE_IGNORED for the unused-app op as an
+	 * exemption. Leave missing or inaccessible packages at the default. */
 	public boolean isAutoRevokeWhitelisted(String packageName) {
-		return false;
+		PackageParser.Package pkg = parsedPackage(Objects.requireNonNull(packageName));
+		return pkg != null && new AppOpsManager().checkOpNoThrow(
+		    AppOpsManager.OPSTR_AUTO_REVOKE_PERMISSIONS_IF_UNUSED, pkg.applicationInfo.uid,
+		    packageName, null) == AppOpsManager.MODE_IGNORED;
 	}
 
-	/* AOSP ApplicationPackageManager.isAutoRevokeWhitelisted asks the permission manager whether the
-	 * user or installer exempted the app from permission auto-revoke; no exemption is the default. */
 	public boolean isAutoRevokeWhitelisted() {
-		return false;
+		return isAutoRevokeWhitelisted(ATLLoadedApp.getPrimaryApplication().pkg.packageName);
 	}
 
 	public Intent getLaunchIntentForPackage(String packageName) {
@@ -2615,7 +2630,27 @@ public class PackageManager {
 	 * @see #SIGNATURE_UNKNOWN_PACKAGE
 	 */
 	public int checkSignatures(String pkg1, String pkg2) {
-		return -1;
+		if (pkg1 == null || pkg2 == null) return SIGNATURE_UNKNOWN_PACKAGE;
+		PackageParser.Package first = parsedPackage(pkg1);
+		if (first == null) return SIGNATURE_UNKNOWN_PACKAGE;
+		PackageParser.Package second = pkg1.equals(pkg2) ? first : parsedPackage(pkg2);
+		if (second == null) return SIGNATURE_UNKNOWN_PACKAGE;
+		// The platform aliases refer to one framework package, whose certificate
+		// is supplied separately by getPackageInfo.
+		boolean platform1 = "android".equals(pkg1) || "atl".equals(pkg1);
+		boolean platform2 = "android".equals(pkg2) || "atl".equals(pkg2);
+		boolean signed1 = platform1 || (first.mSignatures != null && first.mSignatures.length != 0);
+		boolean signed2 = platform2 || (second.mSignatures != null && second.mSignatures.length != 0);
+		if (!signed1 && !signed2) {
+			// Missing metadata can also mean an unreadable signature block. Never
+			// associate distinct installed packages on that basis.
+			return first == second ? SIGNATURE_NEITHER_SIGNED : SIGNATURE_NO_MATCH;
+		}
+		if (!signed1) return SIGNATURE_FIRST_NOT_SIGNED;
+		if (!signed2) return SIGNATURE_SECOND_NOT_SIGNED;
+		if (platform1 || platform2)
+			return platform1 && platform2 && first == second ? SIGNATURE_MATCH : SIGNATURE_NO_MATCH;
+		return first == second || first.verifiedSignersMatch(second) ? SIGNATURE_MATCH : SIGNATURE_NO_MATCH;
 	}
 
 	/**
@@ -2639,7 +2674,19 @@ public class PackageManager {
 	 * @see #SIGNATURE_UNKNOWN_PACKAGE
 	 */
 	public int checkSignatures(int uid1, int uid2) {
-		return -1;
+		String[] first = getPackagesForUid(uid1);
+		String[] second = uid1 == uid2 ? first : getPackagesForUid(uid2);
+		if (first == null || first.length == 0 || second == null || second.length == 0)
+			return SIGNATURE_UNKNOWN_PACKAGE;
+		// ATL may run unrelated packages under one Linux uid. A single
+		// member must not vouch for the whole uid.
+		for (int i = 1; i < first.length; i++)
+			if (checkSignatures(first[0], first[i]) != SIGNATURE_MATCH) return SIGNATURE_NO_MATCH;
+		if (second != first) {
+			for (int i = 1; i < second.length; i++)
+				if (checkSignatures(second[0], second[i]) != SIGNATURE_MATCH) return SIGNATURE_NO_MATCH;
+		}
+		return checkSignatures(first[0], second[0]);
 	}
 
 	/**
@@ -2751,7 +2798,7 @@ public class PackageManager {
 	 * @return Whether caller is an instant app.
 	 */
 	public boolean isInstantApp() {
-		return false;
+		return ATLLoadedApp.getPrimaryApplication().pkg.applicationInfo.isInstantApp();
 	}
 
 	/* AOSP PackageManager.isDeviceUpgrading() */
@@ -2766,7 +2813,8 @@ public class PackageManager {
 	 * @return Whether the given package is an instant app.
 	 */
 	public boolean isInstantApp(@NonNull String packageName) {
-		return false;
+		PackageParser.Package pkg = parsedPackage(Objects.requireNonNull(packageName));
+		return pkg != null && pkg.applicationInfo.isInstantApp();
 	}
 
 	/**
@@ -2778,7 +2826,11 @@ public class PackageManager {
 	 *
 	 */
 	public String[] getSystemSharedLibraryNames() {
-		return null;
+		Set<String> names = new LinkedHashSet<>();
+		for (SharedLibraryInfo library : getSharedLibraries(0)) {
+			if (library.getName() != null) names.add(library.getName());
+		}
+		return names.isEmpty() ? null : names.toArray(new String[0]);
 	}
 
 	/**
@@ -3801,7 +3853,7 @@ public class PackageManager {
 		if (pkg == null) {
 			return null;
 		}
-		if ((flags & GET_SIGNATURES) != 0) {
+		if ((flags & (GET_SIGNATURES | GET_SIGNING_CERTIFICATES)) != 0) {
 			packageParser.collectCertificates(pkg, 0);
 		}
 		PackageUserState state = new PackageUserState();
@@ -4023,7 +4075,10 @@ public class PackageManager {
 	 * @param packageName The name of the package to query
 	 */
 	public InstallSourceInfo getInstallSourceInfo(String packageName) throws NameNotFoundException {
-		String installer = getInstallerPackageName(packageName);
+		if (parsedPackage(Objects.requireNonNull(packageName)) == null)
+			throw new NameNotFoundException(packageName);
+		// Only the recorded installer can identify a market for a launch request.
+		String installer = ATLLoadedAppManager.recordedInstaller(packageName);
 		return new InstallSourceInfo(installer, null, null, installer);
 	}
 
@@ -4200,7 +4255,8 @@ public class PackageManager {
 	 * @see #GET_SIGNATURES
 	 */
 	public List<PackageInfo> getPreferredPackages(int flags) {
-		return null;
+		// AOSP retired package-level preferences and returns an empty list.
+		return Collections.emptyList();
 	}
 
 	/**
@@ -4295,7 +4351,8 @@ public class PackageManager {
 	 * activity components) that were found.
 	 */
 	public int getPreferredActivities(List<IntentFilter> outFilters, List<ComponentName> outActivities, String packageName) {
-		return -1;
+		// There is no user-selected default in ATL's activity resolver.
+		return 0;
 	}
 
 	/**
@@ -4304,6 +4361,24 @@ public class PackageManager {
 	 * @hide
 	 */
 	public ComponentName getHomeActivities(List<ResolveInfo> outActivities) {
+		Intent home = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME);
+		List<ResolveInfo> matches = queryIntentActivities(home, MATCH_DEFAULT_ONLY);
+		if (outActivities != null) {
+			outActivities.clear();
+			outActivities.addAll(matches);
+		}
+		List<IntentFilter> filters = new ArrayList<>();
+		List<ComponentName> activities = new ArrayList<>();
+		getPreferredActivities(filters, activities, null);
+		for (int i = 0; i < filters.size(); i++) {
+			if (filters.get(i).match(null, home, false, TAG) < 0) continue;
+			ComponentName preferred = activities.get(i);
+			for (ResolveInfo match : matches) {
+				ActivityInfo info = match.activityInfo;
+				if (info != null && preferred.getPackageName().equals(info.packageName)
+				    && preferred.getClassName().equals(info.name)) return preferred;
+			}
+		}
 		return null;
 	}
 
@@ -4615,7 +4690,9 @@ public class PackageManager {
 	 * @hide
 	 */
 	public boolean getApplicationBlockedSettingAsUser(String packageName, UserHandle userHandle) {
-		return false;
+		if (!currentUser(userHandle.getIdentifier())) return false;
+		PackageParser.Package pkg = parsedPackage(Objects.requireNonNull(packageName));
+		return pkg != null && (pkg.applicationInfo.privateFlags & ApplicationInfo.PRIVATE_FLAG_HIDDEN) != 0;
 	}
 
 	/* AOSP ApplicationPackageManager.isPackageSuspended(String): PackageManagerService answers false for an installed
@@ -4713,7 +4790,7 @@ public class PackageManager {
 	}
 
 	public List<SharedLibraryInfo> getSharedLibraries(PackageInfoFlags flags) {
-		return new ArrayList<SharedLibraryInfo>();
+		return getSharedLibraries((int)flags.getValue());
 	}
 
 	public boolean canRequestPackageInstalls() {

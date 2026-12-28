@@ -14,7 +14,9 @@ import android.content.res.Resources;
 import android.content.res.TypedArray;
 import android.content.res.XmlResourceParser;
 import android.graphics.drawable.Drawable;
+import android.net.Uri;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.os.Parcel;
 import android.os.Parcelable;
 import android.text.TextUtils;
@@ -162,9 +164,13 @@ public final class TvInputInfo implements Parcelable {
         return mType != TYPE_TUNER;
     }
 
-    /* AOSP TvInputInfo.isHidden(): TvInputSettings.isHidden() reads Settings.Secure.TV_INPUT_HIDDEN_INPUTS, which
-     * ATL does not have; an unset setting is the empty set, so nothing is hidden. */
     public boolean isHidden(Context context) {
+        String hidden = Settings.Secure.getString(context.getContentResolver(), "tv_input_hidden_inputs");
+        if (!TextUtils.isEmpty(hidden)) {
+            for (String entry : hidden.split(":")) {
+                if (mId.equals(Uri.decode(entry))) return true;
+            }
+        }
         return false;
     }
 
@@ -178,10 +184,18 @@ public final class TvInputInfo implements Parcelable {
         return mService.loadLabel(context.getPackageManager());
     }
 
-    /* AOSP TvInputInfo.loadCustomLabel(): TvInputSettings.getCustomLabel() reads
-     * Settings.Secure.TV_INPUT_CUSTOM_LABELS, which ATL does not have; an unset setting has no label. */
     public CharSequence loadCustomLabel(Context context) {
-        return null;
+        String labels = Settings.Secure.getString(context.getContentResolver(), "tv_input_custom_labels");
+        String result = null;
+        if (!TextUtils.isEmpty(labels)) {
+            for (String entry : labels.split(":")) {
+                String[] pair = entry.split(",", 2);
+                if (pair.length == 2 && mId.equals(Uri.decode(pair[0]))) {
+                    result = Uri.decode(pair[1]);
+                }
+            }
+        }
+        return result;
     }
 
     /* AOSP TvInputInfo.loadIcon() without the Icon/icon-URI branches (only set for hardware inputs, which
@@ -293,11 +307,15 @@ public final class TvInputInfo implements Parcelable {
                 throw new IllegalArgumentException("context cannot be null.");
             }
             Intent intent = new Intent(TvInputService.SERVICE_INTERFACE).setComponent(component);
-            mResolveInfo = context.getPackageManager().resolveService(intent,
+            ResolveInfo match = context.getPackageManager().resolveService(intent,
                     PackageManager.GET_SERVICES | PackageManager.GET_META_DATA);
-            if (mResolveInfo == null) {
+            if (match == null || match.serviceInfo == null) {
                 throw new IllegalArgumentException("Invalid component. Can't find the service.");
             }
+            // ATL allocates an empty activityInfo even on service results. ResolveInfo parcels
+            // only the first component, so retain the service and discard the empty activity.
+            mResolveInfo = new ResolveInfo(match);
+            mResolveInfo.activityInfo = null;
             mContext = context;
         }
 

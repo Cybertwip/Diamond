@@ -63,7 +63,7 @@ public final class NotificationChannelGroup implements android.os.Parcelable {
 	}
 
 	/* the group as the service hands it out: name, description and the given channels */
-	/* AOSP clone(): a copy with copies of the channels (ATL keeps no user locked fields) */
+	/* AOSP clone(): a copy with copies of the channels */
 	public NotificationChannelGroup clone() {
 		List<NotificationChannel> channels = new ArrayList<>();
 		for (NotificationChannel c : mChannels)

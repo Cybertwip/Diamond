@@ -84,4 +84,39 @@ public class BinderMessagingTest extends TestCase {
 		assertEquals(local, Debug.getBinderLocalObjectCount());
 		assertEquals(proxies, Debug.getBinderProxyObjectCount());
 	}
+
+	public void testRemoteDumpOwnsOnlyTheReceivedDescriptor() throws Exception {
+		int[] pair = ATLBinderConnection.nativeSocketPair();
+		int pid = android.os.Process.myPid();
+		CountDownLatch ended = new CountDownLatch(2);
+		Binder source = new Binder("diagnostics") {
+			@Override protected void dump(FileDescriptor fd, java.io.PrintWriter out, String[] args) {
+				out.print(args[0]);
+			}
+		};
+		new ATLBinderConnection(pair[0], pid, source, c -> ended.countDown());
+		ATLBinderConnection client = new ATLBinderConnection(pair[1], pid, null, c -> ended.countDown());
+		try {
+			IBinder remote = client.getContextObject();
+			assertEquals("diagnostics", remote.getInterfaceDescriptor());
+			for (boolean async : new boolean[] {false, true}) {
+				ParcelFileDescriptor[] pipe = ParcelFileDescriptor.createPipe();
+				try (ParcelFileDescriptor input = pipe[0]; ParcelFileDescriptor output = pipe[1]) {
+					if (async) remote.dumpAsync(output.getFileDescriptor(), new String[]{"B"});
+					else remote.dump(output.getFileDescriptor(), new String[]{"A"});
+					assertTrue(output.getFileDescriptor().valid());
+					output.close();
+					byte[] bytes = new byte[2];
+					assertEquals(1, Os.read(input.getFileDescriptor(), bytes, 0, bytes.length));
+					assertEquals(async ? 'B' : 'A', (int)bytes[0]);
+					assertEquals(0, Os.read(input.getFileDescriptor(), bytes, 0, bytes.length));
+				}
+			}
+		} finally {
+			FileDescriptor fd = new FileDescriptor();
+			fd.setInt$(pair[1]);
+			Os.shutdown(fd, OsConstants.SHUT_RDWR);
+			assertTrue(ended.await(5, TimeUnit.SECONDS));
+		}
+	}
 }

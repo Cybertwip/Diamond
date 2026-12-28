@@ -184,7 +184,8 @@ int32_t ANativeWindow_getWidth(struct ANativeWindow *native_window)
 		ANativeWindow_remoteRead(native_window, 0);
 		return native_window->width;
 	}
-	return g_atomic_int_get(&SURFACE_VIEW_WIDGET(native_window->surface_view_widget)->width);
+	SurfaceViewWidget *view = SURFACE_VIEW_WIDGET(native_window->surface_view_widget);
+	return native_window->cpu.width ?: g_atomic_int_get(&view->buffer_width) ?: g_atomic_int_get(&view->width);
 }
 
 int32_t ANativeWindow_getHeight(struct ANativeWindow *native_window)
@@ -195,7 +196,8 @@ int32_t ANativeWindow_getHeight(struct ANativeWindow *native_window)
 		ANativeWindow_remoteRead(native_window, 0);
 		return native_window->height;
 	}
-	return g_atomic_int_get(&SURFACE_VIEW_WIDGET(native_window->surface_view_widget)->height);
+	SurfaceViewWidget *view = SURFACE_VIEW_WIDGET(native_window->surface_view_widget);
+	return native_window->cpu.height ?: g_atomic_int_get(&view->buffer_height) ?: g_atomic_int_get(&view->height);
 }
 
 /* the window of a Surface of another process: messages from the widget showing it (android_view_SurfaceView.h),

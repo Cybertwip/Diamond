@@ -1,18 +1,166 @@
 package android.media.tv;
 
-/* AOSP media/java/android/android/media/tv/TvInputManager.java (public API surface; no TV service in ATL, bodies follow the AOSP no-service path) */
-public final class TvInputManager {
-    public TvInputManager() {}
+import android.app.ActivityThread;
+import android.content.ContentUris;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ResolveInfo;
+import android.net.Uri;
+import android.os.Handler;
+import android.util.Xml;
 
-    public java.util.List<android.media.tv.TvContentRating> getBlockedRatings() { return new java.util.ArrayList<>(); }
-    public int getInputState(String arg0) { return INPUT_STATE_DISCONNECTED; }
-    public android.media.tv.TvInputInfo getTvInputInfo(String arg0) { return null; }
-    public java.util.List<android.media.tv.TvInputInfo> getTvInputList() { return new java.util.ArrayList<>(); }
-    public boolean isParentalControlsEnabled() { return false; }
-    public boolean isRatingBlocked(android.media.tv.TvContentRating arg0) { return false; }
-    public void registerCallback(android.media.tv.TvInputManager.TvInputCallback arg0, android.os.Handler arg1) {  }
-    public void unregisterCallback(android.media.tv.TvInputManager.TvInputCallback arg0) {  }
-    public void updateTvInputInfo(android.media.tv.TvInputInfo arg0) {  }
+import com.android.internal.util.XmlUtils;
+
+import org.xmlpull.v1.XmlPullParser;
+import org.xmlpull.v1.XmlPullParserException;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.IOException;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+
+public final class TvInputManager {
+    private final TvServiceConnection.Catalog<TvInputInfo, TvInputCallback> inputs =
+            new TvServiceConnection.Catalog<>(TvInputService.class,
+                    (context, name) -> new TvInputInfo.Builder(context, name).build(),
+                    TvInputCallback::onInputAdded, TvInputCallback::onInputRemoved);
+    private final Context context;
+    private final File stateFile;
+
+    public TvInputManager() { this(null); }
+
+    /** @hide */
+    public TvInputManager(Context context) {
+        this(context, null);
+    }
+
+    TvInputManager(Context context, File stateFile) {
+        this.context = context;
+        this.stateFile = stateFile;
+    }
+
+    private Context context() {
+        return context != null ? context : ActivityThread.currentApplication();
+    }
+
+    // AOSP TvInputManagerService sends a package-targeted request to each matching receiver.
+    // Leave the channel unchanged if there is no TV launcher to process the request.
+    void requestChannelBrowsable(Uri channel) {
+        Context caller = context();
+        Intent request = new Intent(TvContract.ACTION_CHANNEL_BROWSABLE_REQUESTED);
+        request.putExtra(TvContract.EXTRA_CHANNEL_ID, ContentUris.parseId(channel));
+        request.putExtra(TvContract.EXTRA_PACKAGE_NAME, caller.getPackageName());
+        for (ResolveInfo receiver : caller.getPackageManager().queryBroadcastReceivers(request, 0)) {
+            if (receiver.activityInfo != null && receiver.activityInfo.enabled) {
+                caller.sendBroadcast(new Intent(request).setPackage(receiver.activityInfo.packageName));
+            }
+        }
+    }
+
+    public int getInputState(String inputId) {
+        return getTvInputInfo(inputId) == null ? INPUT_STATE_DISCONNECTED : INPUT_STATE_CONNECTED;
+    }
+
+    public TvInputInfo getTvInputInfo(String inputId) {
+        Objects.requireNonNull(inputId);
+        for (TvInputInfo info : getTvInputList()) {
+            if (inputId.equals(info.getId())) return info;
+        }
+        return null;
+    }
+
+    public List<TvInputInfo> getTvInputList() {
+        return inputs.list(context());
+    }
+
+    public void registerCallback(TvInputCallback callback, Handler handler) {
+        Objects.requireNonNull(callback);
+        Objects.requireNonNull(handler);
+        getTvInputList();
+        inputs.callbacks.add(callback, handler::post);
+    }
+
+    public void unregisterCallback(TvInputCallback callback) {
+        inputs.callbacks.remove(callback);
+    }
+
+    public void updateTvInputInfo(TvInputInfo info) {
+        Objects.requireNonNull(info);
+        TvInputInfo existing = getTvInputInfo(info.getId());
+        if (existing != null && existing.getServiceInfo().packageName.equals(info.getServiceInfo().packageName)
+                && existing.getServiceInfo().name.equals(info.getServiceInfo().name)
+                && inputs.update(info.getId(), info)) {
+            inputs.callbacks.dispatch(c -> c.onTvInputInfoUpdated(info));
+        }
+    }
+
+    // A local TV provider can supply AOSP PersistentDataStore XML in its own files directory.
+    // Never consult another package's state or the system TV service's private directory.
+    private static final class RatingSettings {
+        boolean enabled;
+        final List<TvContentRating> blocked = new ArrayList<>();
+    }
+
+    private RatingSettings readRatings() {
+        RatingSettings settings = new RatingSettings();
+        File state = stateFile;
+        if (state == null) {
+            File files = context().getFilesDir();
+            if (files == null) return settings;
+            state = new File(files, "tv-input-manager-state.xml");
+            try {
+                if (!files.getCanonicalFile().equals(state.getCanonicalFile().getParentFile())) {
+                    return settings;
+                }
+            } catch (IOException inaccessible) {
+                return settings;
+            }
+        }
+        if (!state.isFile()) return settings;
+        try (FileInputStream input = new FileInputStream(state)) {
+            XmlPullParser parser = Xml.newPullParser();
+            parser.setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL, false);
+            parser.setInput(input, null);
+            XmlUtils.beginDocument(parser, "tv-input-manager-state");
+            int root = parser.getDepth();
+            while (XmlUtils.nextElementWithin(parser, root)) {
+                if ("parental-controls".equals(parser.getName())) {
+                    settings.enabled = Boolean.parseBoolean(parser.getAttributeValue(null, "enabled"));
+                } else if ("blocked-ratings".equals(parser.getName())) {
+                    int depth = parser.getDepth();
+                    while (XmlUtils.nextElementWithin(parser, depth)) {
+                        if ("rating".equals(parser.getName())) {
+                            settings.blocked.add(TvContentRating.unflattenFromString(
+                                    parser.getAttributeValue(null, "string")));
+                        }
+                    }
+                }
+            }
+            return settings;
+        } catch (IOException | XmlPullParserException | IllegalArgumentException malformed) {
+            return new RatingSettings();
+        }
+    }
+
+    public boolean isParentalControlsEnabled() {
+        return readRatings().enabled;
+    }
+
+    public List<TvContentRating> getBlockedRatings() {
+        return readRatings().blocked;
+    }
+
+    public boolean isRatingBlocked(TvContentRating rating) {
+        Objects.requireNonNull(rating);
+        for (TvContentRating blocked : getBlockedRatings()) {
+            if (rating.contains(blocked)) return true;
+        }
+        return false;
+    }
+
     public static final String ACTION_BLOCKED_RATINGS_CHANGED = "android.media.tv.action.BLOCKED_RATINGS_CHANGED";
     public static final String ACTION_PARENTAL_CONTROLS_ENABLED_CHANGED = "android.media.tv.action.PARENTAL_CONTROLS_ENABLED_CHANGED";
     public static final String ACTION_QUERY_CONTENT_RATING_SYSTEMS = "android.media.tv.action.QUERY_CONTENT_RATING_SYSTEMS";

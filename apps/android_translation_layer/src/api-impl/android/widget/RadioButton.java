@@ -22,6 +22,12 @@ public class RadioButton extends CompoundButton {
 	}
 
 	@Override
+	public void toggle() {
+		if (!isChecked())
+			super.toggle();
+	}
+
+	@Override
 	protected native long native_constructor(Context context, AttributeSet attrs);
 
 	@Override
@@ -33,11 +39,18 @@ public class RadioButton extends CompoundButton {
 	@Override
 	public native void native_setText(long widget, String text);
 
-	// following methods are overridden to prevent calling incompatible methods from superclasses
 	@Override
-	public void setOnClickListener(final OnClickListener l) {}
+	public void setOnClickListener(final OnClickListener l) {
+		super.setOnClickListener(l);
+	}
+
 	@Override
-	public void setTextColor(int color) {}
+	public void setTextColor(int color) {
+		super.setTextColor(color);
+	}
+
 	@Override
-	protected void applyNativeTextSize(float size) {}
+	protected void applyNativeTextSize(float size) {
+		super.applyNativeTextSize(size);
+	}
 }

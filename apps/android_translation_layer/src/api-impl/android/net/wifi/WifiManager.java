@@ -384,12 +384,12 @@ public class WifiManager {
 		return mService.getConnectionInfo(mContext);
 	}
 
-	/* Neither backend exposes the lease itself. Only report the active Wi-Fi address. */
+	/* Both backends expose an address. Diamond also supplies the interface prefix
+	 * and the route installed for wlan0 without disclosing another interface's lease. */
 	@Deprecated
 	public DhcpInfo getDhcpInfo() {
-		DhcpInfo info = new DhcpInfo();
-		info.ipAddress = getConnectionInfo().getIpAddress();
-		return info;
+		WifiServiceImpl.enforceAccessPermission(mContext);
+		return NetworkManagerWifi.getDhcpInfo();
 	}
 
 	public int getWifiState() {
@@ -539,7 +539,7 @@ public class WifiManager {
 	}
 
 	public boolean is60GHzBandSupported() {
-		return ScanResult.is60GHz(NetworkManagerWifi.getConnectionInfo(NetworkManagerWifi.getDevice()).getFrequency());
+		return ScanResult.is60GHz(NetworkManagerWifi.getActiveFrequency());
 	}
 
 	public boolean isAggressiveRoamingModeSupported() {
@@ -653,7 +653,7 @@ public class WifiManager {
 	public boolean isWifiStandardSupported(int standard) {
 		if (standard == ScanResult.WIFI_STANDARD_UNKNOWN)
 			return false;
-		return NetworkManagerWifi.getConnectionInfo(NetworkManagerWifi.getDevice()).getWifiStandard() == standard;
+		return NetworkManagerWifi.getActiveStandard() == standard;
 	}
 
 	public boolean isWpa3SaeH2eSupported() {
@@ -674,7 +674,7 @@ public class WifiManager {
 	}
 
 	private static int activeSecurityType() {
-		return NetworkManagerWifi.getConnectionInfo(NetworkManagerWifi.getDevice()).getCurrentSecurityType();
+		return NetworkManagerWifi.getActiveSecurityType();
 	}
 
 	public boolean isWpaPersonalSupported() {
@@ -690,20 +690,24 @@ public class WifiManager {
 	}
 
 	public boolean isAutoWakeupEnabled() {
+		WifiServiceImpl.enforceAccessPermission(mContext);
 		return false;
 	}
 
 	public boolean isWifiPasspointEnabled() {
+		WifiServiceImpl.enforceAccessPermission(mContext);
 		return false;
 	}
 
 	/* AOSP WifiCarrierInfoManager.isCarrierNetworkOffloadEnabled(): no carrier subscription, no offload */
 	public boolean isCarrierNetworkOffloadEnabled(int subscriptionId, boolean merged) {
+		WifiServiceImpl.enforceAccessPermission(mContext);
 		return false;
 	}
 
 	/* AOSP WifiServiceImpl.getStaConcurrencyForMultiInternetMode(): multi-internet is a STA feature */
 	public int getStaConcurrencyForMultiInternetMode() {
+		WifiServiceImpl.enforceAccessPermission(mContext);
 		return WIFI_MULTI_INTERNET_MODE_DISABLED;
 	}
 
@@ -886,10 +890,12 @@ public class WifiManager {
 	public void addWifiStateChangedListener(Executor executor, WifiStateChangedListener listener) {
 		Objects.requireNonNull(executor);
 		Objects.requireNonNull(listener);
+		mService.addWifiStateChangedListener(mContext, executor, listener);
 	}
 
 	public void removeWifiStateChangedListener(WifiStateChangedListener listener) {
 		Objects.requireNonNull(listener);
+		mService.removeWifiStateChangedListener(mContext, listener);
 	}
 
 	public void registerScanResultsCallback(Executor executor, ScanResultsCallback callback) {
@@ -903,7 +909,7 @@ public class WifiManager {
 	public void unregisterScanResultsCallback(ScanResultsCallback callback) {
 		if (callback == null)
 			throw new IllegalArgumentException("callback cannot be null");
-		mService.unregisterScanResultsCallback(callback);
+		mService.unregisterScanResultsCallback(mContext, callback);
 	}
 
 	public void registerSubsystemRestartTrackingCallback(Executor executor, SubsystemRestartTrackingCallback callback) {
@@ -994,15 +1000,33 @@ public class WifiManager {
 		return false;
 	}
 
-	/* Neither backend exposes the regulatory channel table. An observed
-	 * frequency must not be treated as permission to transmit on it. */
-	public List<WifiAvailableChannel> getAllowedChannels(int band, int mode) {
+	/* Android's channel queries accept only whole bands including DFS when
+	 * 5 GHz is requested. Neither backend provides the regulatory table.
+	 * An observed frequency cannot establish permission to transmit. */
+	private void checkChannelQuery(int band) {
 		WifiServiceImpl.enforceNearbyPermission(mContext);
+		switch (band) {
+		case WifiScanner.WIFI_BAND_UNSPECIFIED:
+		case WifiScanner.WIFI_BAND_24_GHZ:
+		case WifiScanner.WIFI_BAND_5_GHZ_WITH_DFS:
+		case WifiScanner.WIFI_BAND_BOTH_WITH_DFS:
+		case WifiScanner.WIFI_BAND_6_GHZ:
+		case WifiScanner.WIFI_BAND_24_5_WITH_DFS_6_GHZ:
+		case WifiScanner.WIFI_BAND_60_GHZ:
+		case WifiScanner.WIFI_BAND_24_5_WITH_DFS_6_60_GHZ:
+			return;
+		default:
+			throw new IllegalArgumentException("band=" + band);
+		}
+	}
+
+	public List<WifiAvailableChannel> getAllowedChannels(int band, int mode) {
+		checkChannelQuery(band);
 		throw new UnsupportedOperationException();
 	}
 
 	public List<WifiAvailableChannel> getUsableChannels(int band, int mode) {
-		WifiServiceImpl.enforceNearbyPermission(mContext);
+		checkChannelQuery(band);
 		throw new UnsupportedOperationException();
 	}
 

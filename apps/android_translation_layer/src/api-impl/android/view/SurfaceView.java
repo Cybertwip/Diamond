@@ -36,11 +36,17 @@ public class SurfaceView extends View {
 
 		gtk(() -> mSurface.widget = widget); // the SurfaceViewWidget is made on the main thread
 		mSurface.atl_format = mRequestedFormat;
+		mSurface.atlView = this;
 	}
 
 	@Export
 	private void surfaceChanged(int format, int width, int height) {
-		/* AOSP reports the surface's format, the one requested with SurfaceHolder.setFormat() */
+		if (!mSurfaceCreated) return;
+		if (fixedWidth > 0) { width = fixedWidth; height = fixedHeight; }
+		if (width == reportedWidth && height == reportedHeight && reportedFormat == mRequestedFormat) return;
+		reportedWidth = width;
+		reportedHeight = height;
+		reportedFormat = mRequestedFormat;
 		for (SurfaceHolder.Callback c : getSurfaceCallbacks()) {
 			c.surfaceChanged(mSurfaceHolder, mRequestedFormat, width, height);
 		}
@@ -56,7 +62,36 @@ public class SurfaceView extends View {
 		return callbacks;
 	}
 
-	private boolean mSurfaceCreated;
+	private boolean mSurfaceCreated, creating;
+	private int fixedWidth, fixedHeight, reportedWidth, reportedHeight, reportedFormat;
+
+	@Override protected void onMeasure(int widthSpec, int heightSpec) {
+		if (fixedWidth > 0) setMeasuredDimension(resolveSize(fixedWidth, widthSpec), resolveSize(fixedHeight, heightSpec));
+		else super.onMeasure(widthSpec, heightSpec);
+	}
+
+	private void setBufferSize(int width, int height) {
+		if (fixedWidth == width && fixedHeight == height) return;
+		fixedWidth = width;
+		fixedHeight = height;
+		requestLayout();
+		gtk(() -> {
+			nativeSetBufferSize(widget, fixedWidth, fixedHeight);
+			if (mSurfaceCreated && !creating) surfaceChanged(mRequestedFormat, getWidth(), getHeight());
+		});
+	}
+
+	private static native void nativeSetBufferSize(long widget, int width, int height);
+
+	int bufferWidth() { return fixedWidth > 0 ? fixedWidth : getWidth(); }
+	int bufferHeight() { return fixedHeight > 0 ? fixedHeight : getHeight(); }
+
+	GskCanvas beginFrame() {
+		GskCanvas canvas = new GskCanvas(native_createSnapshot());
+		canvas.width = bufferWidth();
+		canvas.height = bufferHeight();
+		return canvas;
+	}
 
 	/* called when the widget is realized, or when the window is visible again (onWindowVisibilityChanged) */
 	@Export
@@ -64,8 +99,14 @@ public class SurfaceView extends View {
 		if (mSurfaceCreated)
 			return;
 		mSurfaceCreated = true;
-		for (SurfaceHolder.Callback c : getSurfaceCallbacks()) {
-			c.surfaceCreated(mSurfaceHolder);
+		mSurface.widget = widget;
+		mSurface.atlView = this;
+		reportedWidth = reportedHeight = -1;
+		creating = true;
+		try {
+			for (SurfaceHolder.Callback c : getSurfaceCallbacks()) c.surfaceCreated(mSurfaceHolder);
+		} finally {
+			creating = false;
 		}
 	}
 
@@ -87,7 +128,8 @@ public class SurfaceView extends View {
 	protected void onWindowVisibilityChanged(int visibility) {
 		super.onWindowVisibilityChanged(visibility);
 		if (visibility != VISIBLE) {
-			surfaceDestroyed();
+			if (mRequestedSurfaceLifecycleStrategy != SURFACE_LIFECYCLE_FOLLOWS_ATTACHMENT)
+				surfaceDestroyed();
 		} else if (!mSurfaceCreated && getWidth() > 0 && getHeight() > 0) {
 			surfaceCreated();
 			surfaceChanged(mRequestedFormat, getWidth(), getHeight());
@@ -128,8 +170,7 @@ public class SurfaceView extends View {
 
 		@Override
 		public boolean isCreating() {
-			//		return mIsCreating;
-			return false;
+			return creating;
 		}
 
 		@Override
@@ -150,19 +191,13 @@ public class SurfaceView extends View {
 
 		@Override
 		public void setFixedSize(int width, int height) {
-			/*		if (mRequestedWidth != width || mRequestedHeight != height) {
-					mRequestedWidth = width;
-					mRequestedHeight = height;
-					requestLayout();
-					}*/
+			if (width <= 0 || height <= 0) throw new IllegalArgumentException("size");
+			setBufferSize(width, height);
 		}
 
 		@Override
 		public void setSizeFromLayout() {
-			/*		if (mRequestedWidth != -1 || mRequestedHeight != -1) {
-					mRequestedWidth = mRequestedHeight = -1;
-					requestLayout();
-					}*/
+			setBufferSize(0, 0);
 		}
 
 		@Override
@@ -170,8 +205,10 @@ public class SurfaceView extends View {
 			// for backward compatibility reason, OPAQUE always means 565 for SurfaceView (AOSP)
 			if (format == PixelFormat.OPAQUE)
 				format = PixelFormat.RGB_565;
+			if (mRequestedFormat == format) return;
 			mRequestedFormat = format;
 			mSurface.atl_format = format;
+			if (mSurfaceCreated && !creating) gtk(() -> surfaceChanged(mRequestedFormat, getWidth(), getHeight()));
 		}
 
 
@@ -222,45 +259,9 @@ public class SurfaceView extends View {
 		}
 
 		private final Canvas internalLockCanvas(Rect dirty) {
-			/*		mSurfaceLock.lock();
-
-					if (DEBUG) Log.i(TAG, "Locking canvas... stopped="
-						+ mDrawingStopped + ", win=" + mWindow);
-
-					Canvas c = null;
-					if (!mDrawingStopped && mWindow != null) {
-					try {
-						c = mSurface.lockCanvas(dirty);
-					} catch (Exception e) {
-						Log.e(LOG_TAG, "Exception locking surface", e);
-					}
-					}
-
-					if (DEBUG) Log.i(TAG, "Returned canvas: " + c);
-					if (c != null) {
-					mLastLockTime = SystemClock.uptimeMillis();
-					return c;
-					}
-
-					// If the Surface is not ready to be drawn, then return null,
-					// but throttle calls to this function so it isn't called more
-					// than every 100ms.
-					long now = SystemClock.uptimeMillis();
-					long nextTime = mLastLockTime + 100;
-					if (nextTime > now) {
-					try {
-						Thread.sleep(nextTime-now);
-					} catch (InterruptedException e) {
-					}
-					now = SystemClock.uptimeMillis();
-					}
-					mLastLockTime = now;
-					mSurfaceLock.unlock();
-			*/
-			if (getWidth() == 0 || getHeight() == 0)
-				return null;
-
-			return new GskCanvas(native_createSnapshot());
+			if (getWidth() <= 0 || getHeight() <= 0 || !mSurface.isValid()) return null;
+			if (dirty != null) dirty.set(0, 0, bufferWidth(), bufferHeight());
+			return beginFrame();
 		}
 
 		/**
@@ -271,9 +272,7 @@ public class SurfaceView extends View {
 		 */
 		@Override
 		public void unlockCanvasAndPost(Canvas canvas) {
-			native_postSnapshot(widget, ((GskCanvas)canvas).snapshot);
-			//		mSurface.unlockCanvasAndPost(canvas);
-			//		mSurfaceLock.unlock();
+			mSurface.unlockCanvasAndPost(canvas);
 		}
 
 		@Override
@@ -283,14 +282,11 @@ public class SurfaceView extends View {
 
 		@Override
 		public Rect getSurfaceFrame() {
-			/* AOSP's mSurfaceFrame: the surface has the view's size (ATL ignores setFixedSize()) */
-			return new Rect(0, 0, getWidth(), getHeight());
+			return new Rect(0, 0, bufferWidth(), bufferHeight());
 		}
 	};
 
-	/* AOSP SurfaceView.SURFACE_LIFECYCLE_* and setSurfaceLifecycle(): AOSP applies the requested
-	 * strategy at the next updateSurface(). ATL's surface is the GTK widget's and follows its
-	 * realization, so the request is stored only. */
+	/* A following-attachment surface stays alive until the GTK widget is unrealized. */
 	public static final int SURFACE_LIFECYCLE_DEFAULT = 0;
 	public static final int SURFACE_LIFECYCLE_FOLLOWS_VISIBILITY = 1;
 	public static final int SURFACE_LIFECYCLE_FOLLOWS_ATTACHMENT = 2;
@@ -298,6 +294,8 @@ public class SurfaceView extends View {
 	private int mRequestedSurfaceLifecycleStrategy = SURFACE_LIFECYCLE_DEFAULT;
 
 	public void setSurfaceLifecycle(int lifecycleStrategy) {
+		if (lifecycleStrategy < SURFACE_LIFECYCLE_DEFAULT || lifecycleStrategy > SURFACE_LIFECYCLE_FOLLOWS_ATTACHMENT)
+			throw new IllegalArgumentException("lifecycleStrategy");
 		mRequestedSurfaceLifecycleStrategy = lifecycleStrategy;
 	}
 

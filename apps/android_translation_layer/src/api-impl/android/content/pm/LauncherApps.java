@@ -2,6 +2,7 @@ package android.content.pm;
 
 import android.annotation.NonNull;
 import android.annotation.Nullable;
+import android.app.PendingIntent;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -146,17 +147,48 @@ public class LauncherApps {
 
     @NonNull
     public List<PackageInstaller.SessionInfo> getAllPackageInstallerSessions() {
-        return Collections.emptyList();
+        return mPm.getPackageInstaller().getAllSessions();
     }
 
     @NonNull
     public List<String> getPreInstalledSystemPackages(@NonNull UserHandle user) {
-        return Collections.emptyList();
+        if (!isOwnUser(user)) return Collections.emptyList();
+        List<String> packages = new ArrayList<>();
+        for (ApplicationInfo app : mPm.getInstalledApplications(PackageManager.MATCH_SYSTEM_ONLY)) {
+            if ((app.flags & (ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0)
+                packages.add(app.packageName);
+        }
+        return packages;
     }
 
-    /* AOSP: the market activity of the installer of the package; ATL has none installed it */
+    /* Prefer the recorded installer of a visible app. Fall back to the default
+     * market in the same caller-visible resolver when it is unavailable. */
     @Nullable
     public IntentSender getAppMarketActivityIntent(@Nullable String packageName, @NonNull UserHandle user) {
+        if (!isOwnUser(user)) return null;
+        String installer = null;
+        if (packageName != null) {
+            try {
+                mPm.getApplicationInfo(packageName, 0);
+                installer = mPm.getInstallSourceInfo(packageName).getInstallingPackageName();
+            } catch (PackageManager.NameNotFoundException ignored) {}
+        }
+        Intent intent = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_MARKET);
+        ActivityInfo market = installer == null ? null : resolveMarket(intent.setPackage(installer));
+        if (market == null) market = resolveMarket(intent.setPackage(null));
+        if (market == null) return null;
+        intent.setPackage(null).setClassName(market.packageName, market.name)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        return PendingIntent.getActivity(mContext, 0, intent, PendingIntent.FLAG_IMMUTABLE).getIntentSender();
+    }
+
+    private ActivityInfo resolveMarket(Intent intent) {
+        for (ResolveInfo match : mPm.queryIntentActivities(intent, 0)) {
+            ActivityInfo activity = match.activityInfo;
+            if (activity != null && activity.exported && (activity.permission == null ||
+                    mContext.checkSelfPermission(activity.permission) == PackageManager.PERMISSION_GRANTED))
+                return activity;
+        }
         return null;
     }
 
@@ -180,11 +212,11 @@ public class LauncherApps {
     }
 
     public void registerPackageInstallerSessionCallback(@NonNull Executor executor, @NonNull PackageInstaller.SessionCallback callback) {
-        if (executor == null)
-            throw new NullPointerException("Executor must not be null");
+        PackageInstaller.registerSessionCallback(this, callback, executor);
     }
 
     public void unregisterPackageInstallerSessionCallback(@NonNull PackageInstaller.SessionCallback callback) {
+        PackageInstaller.unregisterSessionCallback(this, callback);
     }
 
     /* AOSP LauncherApps.Callback */

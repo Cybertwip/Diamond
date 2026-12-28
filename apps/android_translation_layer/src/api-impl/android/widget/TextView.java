@@ -34,6 +34,7 @@ import android.text.TextWatcher;
 import android.text.method.KeyListener;
 import android.text.method.LinkMovementMethod;
 import android.text.method.MovementMethod;
+import android.text.method.OffsetMapping;
 import android.text.method.PasswordTransformationMethod;
 import android.text.method.SingleLineTransformationMethod;
 import android.text.method.TransformationMethod;
@@ -70,7 +71,9 @@ import android.view.View;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.autofill.AutofillValue;
+import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
 import android.view.textclassifier.TextClassificationManager;
 import android.view.textclassifier.TextClassifier;
 import android.text.Selection;
@@ -171,6 +174,8 @@ public class TextView extends View implements android.view.ViewTreeObserver.OnPr
 			} else if (a.getBoolean(com.android.internal.R.styleable.TextView_editable, getDefaultEditable())) {
 				setRawInputType(EditorInfo.TYPE_CLASS_TEXT);
 			}
+			if (a.getBoolean(com.android.internal.R.styleable.TextView_selectAllOnFocus, false))
+				setSelectAllOnFocus(true);
 			setImeOptions(a.getInt(com.android.internal.R.styleable.TextView_imeOptions, mImeOptions));
 			if (a.hasValue(com.android.internal.R.styleable.TextView_imeActionLabel) || a.hasValue(com.android.internal.R.styleable.TextView_imeActionId))
 				setImeActionLabel(a.getText(com.android.internal.R.styleable.TextView_imeActionLabel),
@@ -319,7 +324,7 @@ public class TextView extends View implements android.view.ViewTreeObserver.OnPr
 		/* as AOSP's setText(): the links of the autoLink mask, LinkMovementMethod for them unless the text can be
 		 * selected (ATL's selectable text has no movement method, the label selects) */
 		if (mAutoLinkMask != 0) {
-			Spannable s2 = (type == BufferType.EDITABLE || text instanceof Spannable) ? (Spannable)text : mSpannableFactory.newSpannable(text);
+			Spannable s2 = text instanceof Spannable ? (Spannable)text : mSpannableFactory.newSpannable(text);
 			if (Linkify.addLinks(s2, mAutoLinkMask)) {
 				text = s2;
 				type = (type == BufferType.EDITABLE) ? BufferType.EDITABLE : BufferType.SPANNABLE;
@@ -333,7 +338,7 @@ public class TextView extends View implements android.view.ViewTreeObserver.OnPr
 		 * returns; the Editor and PrecomputedText parts of AOSP do not apply here */
 		if (type == BufferType.EDITABLE || needEditableForNotification) {
 			text = mEditableFactory.newEditable(text);
-		} else if (type == BufferType.SPANNABLE || mMovement != null) {
+		} else if (type == BufferType.SPANNABLE || mMovement != null || mSelectAllOnFocus) {
 			text = mSpannableFactory.newSpannable(text);
 		} else {
 			text = TextUtils.stringOrSpannedString(text);
@@ -342,8 +347,7 @@ public class TextView extends View implements android.view.ViewTreeObserver.OnPr
 		/* as AOSP's setText(): the transformation decides what is shown (getText() stays the text that was set) */
 		mTransformed = mTransformation == null ? this.text : mTransformation.getTransformation(this.text, this);
 		updateNativeText();
-		if (!isLayoutRequested())
-			requestLayout();
+		updateAfterEdit();
 		if (notify) {
 			handleTextChanged(this.text, 0, oldLength, this.text.length());
 			if (needEditableForNotification)
@@ -412,6 +416,7 @@ public class TextView extends View implements android.view.ViewTreeObserver.OnPr
 		getPaint().linkColor = getLinkTextColors().getColorForState(getDrawableState(), getLinkTextColors().getDefaultColor());
 		mParagraphLayout = StaticLayout.Builder.obtain(mTransformed, 0, mTransformed.length(), getPaint(), Math.max(0, width))
 		    .setAlignment(getLayoutAlignment())
+		    .setTextDirection(getTextDirectionHeuristic())
 		    .setLineSpacing(mSpacingAdd, mSpacingMult)
 		    .setIncludePad(include_padding)
 		    .setBreakStrategy(getBreakStrategy())
@@ -771,6 +776,7 @@ public class TextView extends View implements android.view.ViewTreeObserver.OnPr
 	 * paint's initial one, so it is always passed on */
 	private void setRawTextSize(float size, boolean shouldRequestLayout) {
 		getPaint().setTextSize(size);
+		nullLayouts();
 		applyNativeTextSize(size);
 		if (getPaint().getLetterSpacing() != 0)
 			applyNativeLetterSpacing(); // in pixels, so it follows the size
@@ -783,8 +789,7 @@ public class TextView extends View implements android.view.ViewTreeObserver.OnPr
 
 	private int mTextSizeUnit = -1;
 
-	/* the GtkLabel takes the size as an absolute Pango size in pixels; Button, CheckBox, CompoundButton and
-	 * RadioButton (native widgets with their own text size) ignore it, EditText sets it on its GtkText */
+	/* The native labels take the size as an absolute Pango size in pixels. */
 	protected void applyNativeTextSize(float size) {
 		gtk(() -> native_setTextSize(size));
 	}
@@ -1293,7 +1298,7 @@ public class TextView extends View implements android.view.ViewTreeObserver.OnPr
 	/* GtkLabel can only limit the number of lines when ellipsizing, so text cut off
 	 * after maxLines always gets an ellipsis, also when no ellipsize mode is set.
 	 * There is no minimum number of lines (minLines/lines only set the AOSP state). */
-	private void updateLines() {
+	final void updateLines() {
 		int mode = 3; // PANGO_ELLIPSIZE_END
 		if (mEllipsize == TextUtils.TruncateAt.START)
 			mode = 1; // PANGO_ELLIPSIZE_START
@@ -1306,10 +1311,56 @@ public class TextView extends View implements android.view.ViewTreeObserver.OnPr
 	private native void native_setLines(int lines, int ellipsize_mode);
 	private native void native_setWrap(boolean wrap);
 
-	// there is no input method connection to batch or configure
-	public void beginBatchEdit() {}
+	private int mBatchEditNesting;
+	private boolean mBatchContentChanged;
 
-	public void endBatchEdit() {}
+	/* Android Editor batches layout and IME updates. TextWatcher callbacks
+	 * still see each individual replacement. */
+	public void beginBatchEdit() {
+		if (mBatchEditNesting++ == 0)
+			onBeginBatchEdit();
+	}
+
+	public void endBatchEdit() {
+		if (mBatchEditNesting == 0 || --mBatchEditNesting != 0)
+			return;
+		onEndBatchEdit();
+		if (mBatchContentChanged) {
+			mBatchContentChanged = false;
+			updateAfterEdit();
+		}
+		sendUpdateSelection();
+	}
+
+	public void onBeginBatchEdit() {}
+
+	public void onEndBatchEdit() {}
+
+	public boolean isInBatchEditMode() {
+		return mBatchEditNesting > 0;
+	}
+
+	final void updateAfterEdit() {
+		nullLayouts();
+		if (isInBatchEditMode()) {
+			mBatchContentChanged = true;
+			return;
+		}
+		if (!isLayoutRequested())
+			requestLayout();
+		invalidate();
+	}
+
+	private void sendUpdateSelection() {
+		if (isInBatchEditMode() || !isFocused() || !(getText() instanceof Spannable))
+			return;
+		InputMethodManager imm = (InputMethodManager)getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
+		if (imm != null && imm.hasActiveInputConnection(this)) {
+			Spannable buffer = (Spannable)getText();
+			imm.updateSelection(this, getSelectionStart(), getSelectionEnd(),
+			    BaseInputConnection.getComposingSpanStart(buffer), BaseInputConnection.getComposingSpanEnd(buffer));
+		}
+	}
 
 	/* AOSP keeps it in Editor.mInputContentType and hands it to the IME in onCreateInputConnection(); ATL keeps it
 	 * for the getter (the GTK input method gets no private options) */
@@ -1587,7 +1638,10 @@ public class TextView extends View implements android.view.ViewTreeObserver.OnPr
 	public Layout getLayout() {
 		if (mParagraphText)
 			return paragraphLayout();
-		return new BoringLayout(getText(), getPaint(), getWidth(), Layout.Alignment.ALIGN_NORMAL, 1, 0, new BoringLayout.Metrics(), false);
+		CharSequence displayed = mTransformation != null && getText() == text ? mTransformed : getText();
+		int width = Math.max(0, getWidth() - getCompoundPaddingLeft() - getCompoundPaddingRight());
+		return new BoringLayout(displayed, getPaint(), width, getLayoutAlignment(), mSpacingMult, mSpacingAdd,
+		    new BoringLayout.Metrics(), include_padding);
 	}
 
 	public int getCurrentTextColor() {
@@ -1651,11 +1705,13 @@ public class TextView extends View implements android.view.ViewTreeObserver.OnPr
 	}
 
 	public Editable getEditableText() {
-		return new SpannableStringBuilder(getText());
+		CharSequence buffer = getText();
+		return buffer instanceof Editable ? (Editable)buffer : null;
 	}
 
-
-	public void nullLayouts() {}
+	public void nullLayouts() {
+		mParagraphLayout = null;
+	}
 
 	public void setLinkTextColor(int color) {
 		setLinkTextColor(ColorStateList.valueOf(color));
@@ -1666,7 +1722,22 @@ public class TextView extends View implements android.view.ViewTreeObserver.OnPr
 		mInputType = type;
 	}
 
-	public void setSelectAllOnFocus(boolean selectAllOnFocus) {}
+	private boolean mSelectAllOnFocus;
+
+	public void setSelectAllOnFocus(boolean selectAllOnFocus) {
+		mSelectAllOnFocus = selectAllOnFocus;
+		if (selectAllOnFocus && !(getText() instanceof Spannable))
+			setText(getText(), BufferType.SPANNABLE);
+	}
+
+	@Override
+	protected void onFocusChanged(boolean gainFocus, int direction, Rect previous) {
+		if (gainFocus && mSelectAllOnFocus && getText() instanceof Spannable)
+			setSelection(0, getText().length());
+		if (mTransformation != null)
+			mTransformation.onFocusChanged(this, getText(), gainFocus, direction, previous);
+		super.onFocusChanged(gainFocus, direction, previous);
+	}
 
 	/* AOSP: the font's line spacing scaled and extended by the line spacing */
 	public int getLineHeight() {
@@ -1867,7 +1938,24 @@ public class TextView extends View implements android.view.ViewTreeObserver.OnPr
 	}
 
 	public TextDirectionHeuristic getTextDirectionHeuristic() {
-		return TextDirectionHeuristics.LTR;
+		if (mTransformation instanceof PasswordTransformationMethod)
+			return TextDirectionHeuristics.LTR;
+		if ((mInputType & EditorInfo.TYPE_MASK_CLASS) == EditorInfo.TYPE_CLASS_PHONE) {
+			String zero = android.icu.text.DecimalFormatSymbols.getInstance(getTextLocale()).getDigitStrings()[0];
+			byte dir = Character.getDirectionality(zero.codePointAt(0));
+			return dir == Character.DIRECTIONALITY_RIGHT_TO_LEFT || dir == Character.DIRECTIONALITY_RIGHT_TO_LEFT_ARABIC
+			    ? TextDirectionHeuristics.RTL : TextDirectionHeuristics.LTR;
+		}
+		switch (getTextDirection()) {
+			case TEXT_DIRECTION_ANY_RTL: return TextDirectionHeuristics.ANYRTL_LTR;
+			case TEXT_DIRECTION_LTR: return TextDirectionHeuristics.LTR;
+			case TEXT_DIRECTION_RTL: return TextDirectionHeuristics.RTL;
+			case TEXT_DIRECTION_LOCALE: return TextDirectionHeuristics.LOCALE;
+			case 6: return TextDirectionHeuristics.FIRSTSTRONG_LTR;
+			case 7: return TextDirectionHeuristics.FIRSTSTRONG_RTL;
+			default: return getLayoutDirection() == LAYOUT_DIRECTION_RTL
+			    ? TextDirectionHeuristics.FIRSTSTRONG_RTL : TextDirectionHeuristics.FIRSTSTRONG_LTR;
+		}
 	}
 
 	public Bundle getInputExtras(boolean key) {
@@ -2047,9 +2135,24 @@ public class TextView extends View implements android.view.ViewTreeObserver.OnPr
 		}
 	}
 
-	/** AOSP onPreDraw() (ViewTreeObserver.OnPreDrawListener): lets the drawing go on. Not reproduced: the scrolling of the
-	 * cursor into view that AOSP does for a movement method, ATL has no Editor cursor controller. */
+	private int mDeferScroll = -1;
+	private boolean mPreDrawRegistered;
+
+	@Override
 	public boolean onPreDraw() {
+		if (mPreDrawRegistered) {
+			getViewTreeObserver().removeOnPreDrawListener(this);
+			mPreDrawRegistered = false;
+		}
+		int offset = mDeferScroll;
+		mDeferScroll = -1;
+		if (offset < 0 && mMovement != null) {
+			offset = getSelectionEnd();
+			if (offset < 0 && (gravity & Gravity.VERTICAL_GRAVITY_MASK) == Gravity.BOTTOM)
+				offset = getText().length();
+		}
+		if (offset >= 0)
+			bringPointIntoView(Math.min(offset, getText().length()));
 		return true;
 	}
 
@@ -2194,6 +2297,59 @@ public class TextView extends View implements android.view.ViewTreeObserver.OnPr
 			return; // the constructor sets "no drawables": nothing to tell the native side
 		nativeHasDrawables = any;
 		gtk(() -> native_setCompoundDrawables(widget, d[Drawables.LEFT], d[Drawables.TOP], d[Drawables.RIGHT], d[Drawables.BOTTOM]));
+	}
+
+	/* Entries, checkboxes and switch boxes do not have TextView's native
+	 * drawable slots. Reserve room around the native text and draw the
+	 * resolved icons in the holder's overlay, including RTL start/end swaps. */
+	private Drawable mCompoundOverlay;
+
+	final void updateCompoundOverlay() {
+		boolean any = false;
+		for (Drawable drawable : getCompoundDrawables())
+			any |= drawable != null;
+		if (any && mCompoundOverlay == null) {
+			mCompoundOverlay = new Drawable() {
+				@Override public void draw(Canvas canvas) {
+					Drawable[] d = getCompoundDrawables();
+					int centerX = (getCompoundPaddingLeft() + getWidth() - getCompoundPaddingRight()) / 2;
+					int centerY = (getCompoundPaddingTop() + getHeight() - getCompoundPaddingBottom()) / 2;
+					for (int i = 0; i < d.length; i++) {
+						if (d[i] == null)
+							continue;
+						Rect bounds = d[i].getBounds();
+						int x = i == Drawables.LEFT ? getPaddingLeft() :
+						    i == Drawables.RIGHT ? getWidth() - getPaddingRight() - bounds.width() : centerX - bounds.width() / 2;
+						int y = i == Drawables.TOP ? getPaddingTop() :
+						    i == Drawables.BOTTOM ? getHeight() - getPaddingBottom() - bounds.height() : centerY - bounds.height() / 2;
+						int save = canvas.save();
+						canvas.translate(x - bounds.left, y - bounds.top);
+						d[i].draw(canvas);
+						canvas.restoreToCount(save);
+					}
+				}
+			};
+			getOverlay().add(mCompoundOverlay);
+		} else if (!any && mCompoundOverlay != null) {
+			getOverlay().remove(mCompoundOverlay);
+			mCompoundOverlay = null;
+		} else if (!any) {
+			return;
+		}
+		updateCompoundPadding();
+		invalidate();
+	}
+
+	private void updateCompoundPadding() {
+		gtk(() -> native_setPadding(widget, getCompoundPaddingLeft(), getCompoundPaddingTop(),
+		    getCompoundPaddingRight(), getCompoundPaddingBottom()));
+	}
+
+	@Override
+	public void setPadding(int left, int top, int right, int bottom) {
+		super.setPadding(left, top, right, bottom);
+		if (mCompoundOverlay != null)
+			updateCompoundPadding();
 	}
 
 	/* resolveDrawables() and the reset on a direction change are View's, as in AOSP */
@@ -2743,7 +2899,10 @@ public class TextView extends View implements android.view.ViewTreeObserver.OnPr
 			dr.mDrawablePadding = pad;
 		}
 
-		gtk(() -> native_setCompoundDrawablePadding(widget, pad));
+		if (mCompoundOverlay != null)
+			updateCompoundPadding();
+		else
+			gtk(() -> native_setCompoundDrawablePadding(widget, pad));
 		invalidate();
 		requestLayout();
 	}
@@ -3217,16 +3376,70 @@ public class TextView extends View implements android.view.ViewTreeObserver.OnPr
 		return hint_colors != null ? hint_colors.getColorForState(getDrawableState(), hint_colors.getDefaultColor()) : mCurTextColor;
 	}
 
-	/* AOSP TextView.bringPointIntoView(): scrolls the text so that the offset is visible. The label does not scroll
-	 * its text inside the view (a single line label is cut or ellipsized), so nothing moves and AOSP's answer for
-	 * a text that did not scroll is false */
 	public boolean bringPointIntoView(int offset) {
 		return bringPointIntoView(offset, false);
 	}
 
-	/** AOSP bringPointIntoView(int, boolean): nothing scrolls here, see above */
+	/* Position the cursor with at most half a line of space around it.
+	 * Resolve the scroll against the containing paragraph's alignment. */
 	public boolean bringPointIntoView(int offset, boolean requestRectWithoutFocus) {
-		return false;
+		if (isLayoutRequested()) {
+			mDeferScroll = offset;
+			if (!mPreDrawRegistered) {
+				getViewTreeObserver().addOnPreDrawListener(this);
+				mPreDrawRegistered = true;
+			}
+			return false;
+		}
+		Layout layout = getLayout();
+		if (layout == null || layout.getLineCount() == 0)
+			return false;
+		if (isOffsetMappingAvailable())
+			offset = ((OffsetMapping)mTransformed).originalToTransformed(offset, OffsetMapping.MAP_STRATEGY_CURSOR);
+		int line = layout.getLineForOffset(offset);
+		int align;
+		switch (layout.getParagraphAlignment(line)) {
+			case ALIGN_LEFT: align = 1; break;
+			case ALIGN_RIGHT: align = -1; break;
+			case ALIGN_NORMAL: align = layout.getParagraphDirection(line); break;
+			case ALIGN_OPPOSITE: align = -layout.getParagraphDirection(line); break;
+			default: align = 0;
+		}
+		int x = (int)layout.getPrimaryHorizontal(offset);
+		int top = layout.getLineTop(line);
+		int bottom = layout.getLineTop(line + 1);
+		int left = (int)Math.floor(layout.getLineLeft(line));
+		int right = (int)Math.ceil(layout.getLineRight(line));
+		int width = Math.max(0, getWidth() - getCompoundPaddingLeft() - getCompoundPaddingRight());
+		int height = Math.max(0, getHeight() - getExtendedPaddingTop() - getExtendedPaddingBottom());
+		if (!mHorizontallyScrolling && right - left > width && right > x)
+			right = Math.max(x, left + width);
+		int hslack = Math.min((bottom - top) / 2, width / 4);
+		int vslack = Math.min((bottom - top) / 2, height / 4);
+		int sy = Math.max(bottom + vslack - height, Math.min(getScrollY(), top - vslack));
+		sy = Math.max(0, Math.min(sy, layout.getHeight() - height));
+		int sx = Math.max(x + hslack - width, Math.min(getScrollX(), x - hslack));
+		if (align < 0)
+			sx = Math.min(right - width, Math.max(sx, left));
+		else if (align > 0)
+			sx = Math.max(left, Math.min(sx, right - width));
+		else if (right - left <= width)
+			sx = left - (width - (right - left)) / 2;
+		else
+			sx = Math.max(left, Math.min(sx, right - width));
+		boolean changed = sx != getScrollX() || sy != getScrollY();
+		if (changed)
+			scrollTo(sx, sy);
+		if (requestRectWithoutFocus || isFocused()) {
+			Rect cursor = new Rect(x - 2, top, x + 2, bottom);
+			cursor.offset(getCompoundPaddingLeft(), getTotalPaddingTop());
+			if (line == 0)
+				cursor.top -= getExtendedPaddingTop();
+			if (line == layout.getLineCount() - 1)
+				cursor.bottom += getExtendedPaddingBottom();
+			changed |= requestRectangleOnScreen(cursor);
+		}
+		return changed;
 	}
 
 	private ActionMode.Callback mCustomSelectionActionModeCallback;
@@ -3488,6 +3701,7 @@ public class TextView extends View implements android.view.ViewTreeObserver.OnPr
 	}
 
 	protected void onSelectionChanged(int selStart, int selEnd) {
+		sendUpdateSelection();
 		sendAccessibilityEvent(AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED);
 	}
 
@@ -4007,9 +4221,22 @@ public class TextView extends View implements android.view.ViewTreeObserver.OnPr
 		return getText().subSequence(Math.max(0, start), Math.min(getText().length(), Math.max(0, end)));
 	}
 
-	/* replace the characters [min, max) of the text by the new ones and put the cursor after them; a label has no
-	 * editing, an EditText overrides this with the GtkText's */
-	void replaceText_internal(int min, int max, CharSequence newText) {
+	protected void replaceText_internal(int min, int max, CharSequence newText) {
+		Editable buffer = (Editable)getText();
+		for (InputFilter filter : filters) {
+			CharSequence result = filter.filter(newText, 0, newText.length(), buffer, min, max);
+			if (result != null)
+				newText = result;
+		}
+		int length = buffer.length();
+		sendBeforeTextChanged(buffer, min, max - min, newText.length());
+		buffer.replace(min, max, newText);
+		int inserted = buffer.length() - length + max - min;
+		mTransformed = mTransformation == null ? buffer : mTransformation.getTransformation(buffer, this);
+		updateNativeText();
+		updateAfterEdit();
+		handleTextChanged(buffer, min, max - min, inserted);
+		sendAfterTextChanged(buffer);
 	}
 
 	void deleteText_internal(int min, int max) {
@@ -4053,8 +4280,7 @@ public class TextView extends View implements android.view.ViewTreeObserver.OnPr
 		return mWordIterator;
 	}
 
-	/* ATL has no OffsetMapping (TransformationMethod2 / InsertModeTransformationMethod) */
 	public boolean isOffsetMappingAvailable() {
-		return false;
+		return mTransformation != null && mTransformed instanceof OffsetMapping;
 	}
 }

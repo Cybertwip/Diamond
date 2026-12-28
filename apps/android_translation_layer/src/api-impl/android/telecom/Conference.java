@@ -37,8 +37,7 @@ import java.util.concurrent.CopyOnWriteArraySet;
 /**
  * Represents a conference call which can contain any number of {@link Connection} objects.
  * <p>
- * ATL: AOSP's class (telecomm/framework/java/android/telecom/Conference.java, android-16.0.0_r4); there is no Telecom
- * adapter that adds listeners, the Listener fan-out is unchanged.
+ * ATL observes the same listener callbacks as a ConnectionService for local call groups.
  */
 public abstract class Conference extends Conferenceable {
 
@@ -61,8 +60,11 @@ public abstract class Conference extends Conferenceable {
 		public void onConnectionAdded(Conference conference, Connection connection) {}
 		public void onConnectionRemoved(Conference conference, Connection connection) {}
 		public void onConferenceablesChanged(
-				Conference conference, List<Conferenceable> conferenceables) {}
-		public void onConferenceableConnectionsChangedLegacy(
+				Conference conference, List<Conferenceable> conferenceables) {
+			// SDK 36 listeners see the Connection subset even with multi-party groups enabled.
+			onConferenceableConnectionsChanged(conference, conference.getConferenceableConnections());
+		}
+		public void onConferenceableConnectionsChanged(
 				Conference conference, List<Connection> conferenceableConnections) {}
 		public void onDestroyed(Conference conference) {}
 		public void onConnectionCapabilitiesChanged(
@@ -622,7 +624,7 @@ public abstract class Conference extends Conferenceable {
 			if (MULTI_PARTY_ANCHOR_CONF) {
 				l.onConferenceablesChanged(this, getConferenceables());
 			} else {
-				l.onConferenceableConnectionsChangedLegacy(this,
+				l.onConferenceableConnectionsChanged(this,
 						getConferenceableConnections());
 			}
 		}

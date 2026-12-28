@@ -3,9 +3,7 @@ package android.telecom;
 import android.os.Parcel;
 import android.os.Parcelable;
 
-/* android.telecom.VideoProfile: the video state (STATE_*) and quality (QUALITY_*) of a call. The telecomm sources are
- * not in the local AOSP copy; the class is written after the SDK documentation and the API list
- * (api/framework-current.txt), CameraCapabilities is not provided. */
+/** Video state, quality and parcelable camera capabilities of a call. */
 public class VideoProfile implements Parcelable {
 	public static final int QUALITY_UNKNOWN = 0;
 	public static final int QUALITY_HIGH = 1;
@@ -121,5 +119,42 @@ public class VideoProfile implements Parcelable {
 
 	private static boolean hasState(int videoState, int state) {
 		return (videoState & state) == state;
+	}
+
+	public static final class CameraCapabilities implements Parcelable {
+		private final int width, height;
+		private final boolean zoomSupported;
+		private final float maxZoom;
+
+		public CameraCapabilities(int width, int height) {
+			this(width, height, false, 1f);
+		}
+
+		public CameraCapabilities(int width, int height, boolean zoomSupported, float maxZoom) {
+			this.width = width;
+			this.height = height;
+			this.zoomSupported = zoomSupported;
+			this.maxZoom = maxZoom;
+		}
+
+		public int getWidth() { return width; }
+		public int getHeight() { return height; }
+		public boolean isZoomSupported() { return zoomSupported; }
+		public float getMaxZoom() { return maxZoom; }
+		@Override public int describeContents() { return 0; }
+
+		@Override public void writeToParcel(Parcel dest, int flags) {
+			dest.writeInt(width);
+			dest.writeInt(height);
+			dest.writeByte((byte) (zoomSupported ? 1 : 0));
+			dest.writeFloat(maxZoom);
+		}
+
+		public static final Creator<CameraCapabilities> CREATOR = new Creator<CameraCapabilities>() {
+			@Override public CameraCapabilities createFromParcel(Parcel in) {
+				return new CameraCapabilities(in.readInt(), in.readInt(), in.readByte() != 0, in.readFloat());
+			}
+			@Override public CameraCapabilities[] newArray(int size) { return new CameraCapabilities[size]; }
+		};
 	}
 }

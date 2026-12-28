@@ -138,6 +138,8 @@ public abstract class Context {
 	public static final String FINGERPRINT_SERVICE = "fingerprint";
 	public static final String BIOMETRIC_SERVICE = "biometric";
 	public static final String TV_INPUT_SERVICE = "tv_input";
+	public static final String TV_AD_SERVICE = "tv_ad";
+	public static final String TV_INTERACTIVE_APP_SERVICE = "tv_interactive_app";
 	public static final String USAGE_STATS_SERVICE = "usagestats";
 	public static final String STORAGE_STATS_SERVICE = "storagestats";
 	public static final String MEDIA_PROJECTION_SERVICE = "media_projection";

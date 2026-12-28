@@ -788,6 +788,10 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
 	 */
 	@Override
 	public void setAdapter(ListAdapter adapter) {
+		if (mRemoteConnection != null && !mInstallingRemoteAdapter) {
+			mRemoteConnection.unbind();
+			mRemoteConnection = null;
+		}
 		if (adapter != null) {
 			mAdapterHasStableIds = mAdapter.hasStableIds();
 			if (mChoiceMode != CHOICE_MODE_NONE && mAdapterHasStableIds
@@ -802,6 +806,40 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
 
 		if (mCheckedIdStates != null) {
 			mCheckedIdStates.clear();
+		}
+	}
+
+	private RemoteViews.CollectionConnection mRemoteConnection;
+	private boolean mInstallingRemoteAdapter;
+
+	/** @hide */
+	public void setRemoteViewsAdapter(android.content.Intent intent) {
+		if (mRemoteConnection != null)
+			mRemoteConnection.unbind();
+		mRemoteConnection = new RemoteViews.CollectionConnection(this, intent);
+		if (isAttachedToWindow())
+			mRemoteConnection.bind();
+	}
+
+	void installRemoteAdapter(ListAdapter adapter) {
+		mInstallingRemoteAdapter = true;
+		try {
+			setAdapter(adapter);
+		} finally {
+			mInstallingRemoteAdapter = false;
+		}
+	}
+
+	/** @hide */
+	public void deferNotifyDataSetChanged() {
+		if (mRemoteConnection != null) {
+			mRemoteConnection.refresh();
+		} else {
+			ListAdapter current = getAdapter();
+			if (current instanceof HeaderViewListAdapter)
+				current = ((HeaderViewListAdapter)current).getWrappedAdapter();
+			if (current instanceof BaseAdapter)
+				((BaseAdapter)current).notifyDataSetChanged();
 		}
 	}
 
@@ -2201,6 +2239,8 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
 	@Override
 	protected void onAttachedToWindow() {
 		super.onAttachedToWindow();
+		if (mRemoteConnection != null)
+			mRemoteConnection.bind();
 
 		final ViewTreeObserver treeObserver = getViewTreeObserver();
 		treeObserver.addOnTouchModeChangeListener(this);
@@ -2221,6 +2261,8 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
 
 	@Override
 	protected void onDetachedFromWindow() {
+		if (mRemoteConnection != null)
+			mRemoteConnection.unbind();
 		super.onDetachedFromWindow();
 
 		mIsDetaching = true;

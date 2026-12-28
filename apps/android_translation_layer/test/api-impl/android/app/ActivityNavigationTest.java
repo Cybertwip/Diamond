@@ -7,6 +7,7 @@ import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.content.res.Resources;
 import android.os.Bundle;
 import android.os.Looper;
 import java.util.HashMap;
@@ -186,5 +187,51 @@ public class ActivityNavigationTest extends TestCase {
 		assertNull(group.getCurrentActivity());
 		group.onDestroy();
 		assertNull(manager.saveInstanceState());
+	}
+
+	public void testEmbeddedActivityRestartsAndRestoresWithoutAnotherTask() {
+		String library = System.getProperty("atl.activity.native");
+		if (library != null) System.load(library);
+		StringBuilder events = host.events;
+		LocalActivityManager manager = new LocalActivityManager(host, true) {
+			@Override Activity createChild(ActivityInfo info, Intent request) {
+				Activity child = new Activity() {
+					final Application app = new Application();
+					@Override public Application getApplicationContext() { return app; }
+					@Override public PackageManager getPackageManager() { return host.registry; }
+					@Override public String getPackageName() { return APP; }
+					@Override public ApplicationInfo getApplicationInfo() { return info.applicationInfo; }
+					@Override public Resources getResources() { return Resources.getSystem(); }
+					@Override protected void onStart() { events.append("start "); }
+					@Override protected void onResume() { events.append("resume "); }
+					@Override protected void onPause() { events.append("pause "); }
+					@Override protected void onStop() { events.append("stop "); }
+					@Override protected void onDestroy() { events.append("destroy "); }
+					@Override protected void onSaveInstanceState(Bundle state) { state.putInt("position", 7); }
+					@Override protected void onRestoreInstanceState(Bundle state) { events.append(state.getInt("position")).append(' '); }
+				};
+				child.component = request.getComponent();
+				child.intent = new Intent(request);
+				return child;
+			}
+		};
+		Intent request = new Intent().setComponent(ROOT);
+		manager.dispatchCreate(null);
+		manager.startActivity("reader", request);
+		Activity first = manager.getCurrentActivity();
+		assertSame(host, first.getParent());
+		assertEquals("reader", manager.getCurrentId());
+		manager.dispatchResume();
+		manager.startActivity("reader", request);
+		assertSame(first, manager.getCurrentActivity());
+		manager.destroyActivity("reader", false);
+		assertNull(manager.getCurrentActivity());
+		manager.startActivity("reader", request);
+		assertNotSame(first, manager.getCurrentActivity());
+		assertEquals("start resume pause stop destroy start 7 resume ", events.toString());
+		manager.getCurrentActivity().finish();
+		assertTrue(events.toString().endsWith("finish"));
+		manager.dispatchDestroy(true);
+		assertNull(manager.getActivity("reader"));
 	}
 }

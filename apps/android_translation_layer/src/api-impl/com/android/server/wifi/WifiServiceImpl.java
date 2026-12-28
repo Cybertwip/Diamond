@@ -10,17 +10,20 @@ import android.net.wifi.ScanResult;
 import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
 import android.os.Build;
-import android.os.Handler;
-import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 /*
  * The parts of AOSP's Wi-Fi service an app reaches through WifiManager, in the app's process (the pattern of
@@ -42,23 +45,27 @@ public final class WifiServiceImpl {
 
 	private static WifiServiceImpl sInstance;
 
-	private final Handler mHandler = new Handler(Looper.getMainLooper()); // AOSP's WifiThreadRunner
 	private final Map<String, LinkedList<Long>> mLastScanTimestampsForFgApps = new HashMap<>();
 	private final Map<String, ScanResult> mFullScanCache = new HashMap<>();
 	private boolean mCacheFilled;
-	private final List<Object[]> mScanResultsCallbacks = new ArrayList<>(); // {Executor, ScanResultsCallback}
+	private final Map<WifiManager.ScanResultsCallback, Registration> mScanResultsCallbacks = new IdentityHashMap<>();
 	private int mWifiState = -1;
+	private final Map<WifiManager.WifiStateChangedListener, Registration> mStateListeners = new IdentityHashMap<>();
+	private final boolean mUsesDashboard;
+	private ScheduledExecutorService mRadioMonitor;
 	/* WifiSettingsConfigStore.WIFI_SCAN_THROTTLE_ENABLED: true unless the user turns it off in the developer
 	 * options, which ATL does not have */
 	private boolean mScanThrottleEnabled = true;
 
 	public static synchronized WifiServiceImpl get() {
 		if (sInstance == null)
-			sInstance = new WifiServiceImpl();
+			sInstance = new WifiServiceImpl(NetworkManagerWifi.usesDashboard());
 		return sInstance;
 	}
 
-	private WifiServiceImpl() {}
+	WifiServiceImpl(boolean usesDashboard) {
+		mUsesDashboard = usesDashboard;
+	}
 
 	/* ---- permissions (WifiPermissionsUtil, Context.enforceCallingOrSelfPermission) ---- */
 
@@ -256,28 +263,22 @@ public final class WifiServiceImpl {
 
 	public void registerScanResultsCallback(Context context, Executor executor, WifiManager.ScanResultsCallback callback) {
 		enforceAccessPermission(context);
-		synchronized (mScanResultsCallbacks) {
-			mScanResultsCallbacks.add(new Object[] {executor, callback});
+		synchronized (this) {
+			// A ScanResultsCallback has a single proxy whose executor can change.
+			mScanResultsCallbacks.put(callback, new Registration(mScanResultsCallbacks, callback,
+			    executor, callback::onScanResultsAvailable));
 		}
 	}
 
-	public void unregisterScanResultsCallback(WifiManager.ScanResultsCallback callback) {
-		synchronized (mScanResultsCallbacks) {
-			for (int i = mScanResultsCallbacks.size() - 1; i >= 0; i--)
-				if (mScanResultsCallbacks.get(i)[1] == callback)
-					mScanResultsCallbacks.remove(i);
-		}
+	public void unregisterScanResultsCallback(Context context, WifiManager.ScanResultsCallback callback) {
+		enforceAccessPermission(context);
+		synchronized (this) { mScanResultsCallbacks.remove(callback); }
 	}
 
-	private void sendScanResultsAvailableToCallbacks() {
-		List<Object[]> callbacks;
-		synchronized (mScanResultsCallbacks) {
-			callbacks = new ArrayList<>(mScanResultsCallbacks);
-		}
-		for (Object[] entry : callbacks) {
-			final WifiManager.ScanResultsCallback callback = (WifiManager.ScanResultsCallback)entry[1];
-			((Executor)entry[0]).execute(callback::onScanResultsAvailable);
-		}
+	void sendScanResultsAvailableToCallbacks() {
+		List<Registration> callbacks;
+		synchronized (this) { callbacks = new ArrayList<>(mScanResultsCallbacks.values()); }
+		deliver(callbacks);
 	}
 
 	/* ---- connection (WifiServiceImpl.getConnectionInfo) ---- */
@@ -303,22 +304,97 @@ public final class WifiServiceImpl {
 
 	/* ---- WIFI_STATE_CHANGED_ACTION (ActiveModeWarden: a sticky broadcast) ---- */
 
-	void onStateChanged() {
-		int state = currentWifiState(NetworkManagerWifi.getDevice());
-		int previous;
+	/* A queued callback may outlive an unregister/register cycle. Match
+	 * the registration itself before entering application code. */
+	private final class Registration implements Runnable {
+		final Map<?, Registration> registry;
+		final Object listener;
+		final Executor executor;
+		final Runnable delivery;
+
+		<T> Registration(Map<T, Registration> registry, T listener, Executor executor, Runnable delivery) {
+			this.registry = registry;
+			this.listener = listener;
+			this.executor = executor;
+			this.delivery = delivery;
+		}
+
+		@Override public void run() {
+			synchronized (WifiServiceImpl.this) {
+				if (registry.get(listener) != this) return;
+			}
+			delivery.run();
+		}
+	}
+
+	private static void deliver(List<Registration> pending) {
+		for (Registration registration : pending) {
+			try {
+				registration.executor.execute(registration);
+			} catch (RejectedExecutionException ignored) {}
+		}
+	}
+
+	public void addWifiStateChangedListener(Context context, Executor executor, WifiManager.WifiStateChangedListener listener) {
+		enforceAccessPermission(context);
 		synchronized (this) {
+			if (mStateListeners.containsKey(listener)) return;
+			/* NetworkManager supplies native signals. Diamond has a read-only
+			 * snapshot, so poll off the UI thread only while listeners exist. */
+			if (mStateListeners.isEmpty() && mUsesDashboard) {
+				int current = currentWifiState(NetworkManagerWifi.getDevice());
+				if (current != mWifiState) {
+					sendWifiStateChanged(current, mWifiState, true);
+					mWifiState = current;
+				}
+				ScheduledExecutorService monitor = Executors.newSingleThreadScheduledExecutor(r -> {
+					Thread thread = new Thread(r, "WifiState");
+					thread.setDaemon(true);
+					return thread;
+				});
+				mRadioMonitor = monitor;
+				monitor.scheduleWithFixedDelay(() -> updateState(NetworkManagerWifi.getDevice(), monitor),
+				    1, 1, TimeUnit.SECONDS);
+			}
+			mStateListeners.put(listener, new Registration(mStateListeners, listener,
+			    executor, listener::onWifiStateChanged));
+		}
+	}
+
+	public void removeWifiStateChangedListener(Context context, WifiManager.WifiStateChangedListener listener) {
+		enforceAccessPermission(context);
+		synchronized (this) {
+			mStateListeners.remove(listener);
+			if (mStateListeners.isEmpty() && mRadioMonitor != null) {
+				mRadioMonitor.shutdown();
+				mRadioMonitor = null;
+			}
+		}
+	}
+
+	void onStateChanged() {
+		updateState(NetworkManagerWifi.getDevice(), null);
+	}
+
+	void updateState(int[] device, ScheduledExecutorService source) {
+		int state = currentWifiState(device);
+		int previous;
+		List<Registration> pending;
+		synchronized (this) {
+			if (source != mRadioMonitor) return; // a poll raced the last listener's removal
 			previous = mWifiState;
 			mWifiState = state;
+			if (previous == -1 || previous == state) return;
+			pending = new ArrayList<>(mStateListeners.values());
 		}
-		if (previous == -1 || previous == state)
-			return;
-		sendWifiStateChanged(state, previous, false);
 		if (state != WifiManager.WIFI_STATE_ENABLED) {
 			synchronized (mFullScanCache) {
 				mFullScanCache.clear();
 				mCacheFilled = false;
 			}
 		}
+		sendWifiStateChanged(state, previous, false);
+		deliver(pending);
 	}
 
 	/* ActiveModeWarden.setWifiStateForApiCalls() -> WifiController: EXTRA_WIFI_STATE, EXTRA_PREVIOUS_WIFI_STATE */

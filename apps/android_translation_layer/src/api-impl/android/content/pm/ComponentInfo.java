@@ -217,7 +217,7 @@ public class ComponentInfo extends PackageItemInfo {
 	 * @hide
 	 */
 	@Override
-	protected ApplicationInfo getApplicationInfo() {
+	public ApplicationInfo getApplicationInfo() {
 		return applicationInfo;
 	}
 

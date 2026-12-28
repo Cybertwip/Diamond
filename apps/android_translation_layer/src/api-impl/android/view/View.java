@@ -806,7 +806,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 		 *            context menu should be shown. This information will vary
 		 *            depending on the class of v.
 		 */
-		//void onCreateContextMenu(ContextMenu menu, View v, ContextMenuInfo menuInfo);
+		void onCreateContextMenu(ContextMenu menu, View v, ContextMenu.ContextMenuInfo menuInfo);
 	}
 
 	/**
@@ -1129,6 +1129,12 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 
 	/* the bits of AOSP's mPrivateFlags that ATL keeps in Java */
 	int mPrivateFlags = PFLAG_FORCE_LAYOUT;
+	static final int PFLAG_DIRTY = 0x00200000;
+	private static final int PFLAG_ANIMATION_STARTED = 0x00010000;
+	private int mWindowVisibility = GONE;
+	private int mDisabledSystemUiVisibility;
+	private boolean mHardwareDraw;
+	private android.graphics.RenderNode mEffectNode;
 	/* as in AOSP, PFLAG_FORCE_LAYOUT is cleared when the view is laid out, not when it is measured */
 	static final int PFLAG_FORCE_LAYOUT                = 0x00001000;
 	static final int PFLAG_LAYOUT_REQUIRED             = 0x00002000;
@@ -1636,6 +1642,26 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 
 	@Export
 	public void draw(Canvas canvas) {
+		mPrivateFlags &= ~PFLAG_DIRTY;
+		// Only a real on-window display list can establish the renderer for this view.
+		if (canvas instanceof GskCanvas && !((GskCanvas) canvas).offscreen)
+			mHardwareDraw = canvas.isHardwareAccelerated();
+		android.graphics.RenderNode effect = mEffectNode;
+		if (effect == null || !(canvas instanceof GskCanvas) || getWidth() <= 0 || getHeight() <= 0) {
+			drawContents(canvas);
+			return;
+		}
+		effect.setPosition(0, 0, getWidth(), getHeight());
+		Canvas recording = effect.beginRecording();
+		try {
+			drawContents(recording);
+		} finally {
+			effect.endRecording();
+		}
+		((GskCanvas)canvas).drawRenderNode(effect);
+	}
+
+	private void drawContents(Canvas canvas) {
 		if (canvas instanceof GskCanvas)
 			native_drawBackground(widget, ((GskCanvas)canvas).snapshot);
 		onDraw(canvas);
@@ -1820,6 +1846,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 		if (on_touch_listener != null && isEnabled())
 			handled = on_touch_listener.onTouch(this, event);
 
+		if (!handled && (mVerticalScrollBarEnabled || mHorizontalScrollBarEnabled)) handled = dragScrollBar(event);
 		if (!handled)
 			handled = onTouchEvent(event);
 
@@ -2341,10 +2368,11 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 		   and the caption bar; LAYOUT_FULLSCREEN only lays the content out behind the status bar
 		   (adjustLayoutParamsForCompatibility()), which ATL's window does not have (e.g. CoordinatorLayout
 		   sets it for fitsSystemWindows) */
-		gtk(() -> nativeSetFullscreen(widget, (visibility & View.SYSTEM_UI_FLAG_FULLSCREEN) != 0));
 		system_ui_visibility = visibility;
 		final View root = getRootView();
-		final int clearable = visibility & SYSTEM_UI_CLEARABLE_FLAGS;
+		final int effective = visibility & ~mDisabledSystemUiVisibility & ~root.mDisabledSystemUiVisibility;
+		gtk(() -> nativeSetFullscreen(widget, (effective & View.SYSTEM_UI_FLAG_FULLSCREEN) != 0));
+		final int clearable = effective & SYSTEM_UI_CLEARABLE_FLAGS;
 		if (isAttachedToWindow() && root.mDispatchedSystemUiVisibility != clearable) {
 			root.mDispatchedSystemUiVisibility = clearable;
 			root.post(new Runnable() {
@@ -2427,7 +2455,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 	 * as AOSP reads mAttachInfo (doc/threading.md) */
 	private volatile Window attachedWindow;
 
-	private Window getAttachedWindow() {
+	final Window getAttachedWindow() {
 		return gtkReady() ? native_get_window(widget) : attachedWindow;
 	}
 	public ViewTreeObserver getViewTreeObserver() {
@@ -2437,7 +2465,8 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 				window.view_tree_observer = new ViewTreeObserver(window);
 			return window.view_tree_observer;
 		} else {
-			floating_observer = new ViewTreeObserver(null);
+			if (floating_observer == null || !floating_observer.isAlive())
+				floating_observer = new ViewTreeObserver(null);
 			return floating_observer;
 		}
 	}
@@ -2487,6 +2516,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 	// called from native code for GTK widgets or from invalidate() for Java widgets
 	@Export
 	private void propagateInvalidation() {
+		mPrivateFlags |= PFLAG_DIRTY;
 		if (parent != null)
 			parent.onDescendantInvalidated(this, this);
 	}
@@ -2500,8 +2530,15 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 	native void native_setVisibility(long widget, int visibility, float alpha, boolean sensitive);
 
 	/* like ViewGroup.dispatchDraw() in AOSP, an invisible view is drawn while it has an animation (fade in/out) */
+	boolean layoutDisappearing;
+
 	private int getDrawnVisibility() {
-		return visibility == INVISIBLE && currentAnimation != null ? VISIBLE : visibility;
+		return layoutDisappearing || (visibility == INVISIBLE && currentAnimation != null) ? VISIBLE : visibility;
+	}
+
+	final void finishLayoutDisappearance() {
+		layoutDisappearing = false;
+		gtk(() -> native_setVisibility(widget, getDrawnVisibility(), alpha * transitionAlpha, isEnabled()));
 	}
 
 	protected void onVisibilityChanged(View changedView, int visibility) {
@@ -2514,10 +2551,13 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 	public void setVisibility(int visibility) {
 		if (visibility == this.visibility)
 			return;
-		if ((visibility == View.GONE) != (this.visibility == View.GONE) && parent instanceof ViewGroup) {
+		int oldVisibility = this.visibility;
+		if ((visibility == View.GONE) != (oldVisibility == View.GONE) && parent instanceof ViewGroup) {
 			((ViewGroup)parent).requestLayout();
 		}
 		this.visibility = visibility;
+		if (parent instanceof ViewGroup)
+			((ViewGroup)parent).onChildVisibilityChanged(this, oldVisibility, visibility);
 		gtk(() -> native_setVisibility(widget, getDrawnVisibility(), alpha * transitionAlpha, isEnabled()));
 		/* a view that goes while it animates: the animation runs on as on AOSP (see GoneAnimationTicker) */
 		if (visibility == GONE && currentAnimation != null && animationMore)
@@ -2572,7 +2612,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 			scrollX = x;
 			scrollY = y;
 			onScrollChanged(scrollX, scrollY, oldX, oldY);
-			invalidate();
+			if (!awakenScrollBars()) invalidate();
 		}
 	}
 
@@ -2958,6 +2998,8 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 		if (on_long_click_listener != null) {
 			handled = on_long_click_listener.onLongClick(this);
 		}
+		if (!handled)
+			handled = Float.isNaN(x) || Float.isNaN(y) ? showContextMenu() : showContextMenu(x, y);
 		return handled;
 	}
 	public void setOnLongClickListener(OnLongClickListener listener) {
@@ -3231,6 +3273,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 		bottom = top + height;
 		right = left + width;
 		if (this instanceof ViewGroup) {
+			if (!layoutCall) ((ViewGroup)this).captureLayoutTransition();
 			for (View child : ((ViewGroup)this).children)
 				child.layouted = false;
 		}
@@ -3365,7 +3408,9 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 
 	/* hidden in AOSP, looked up by AppCompat via reflection; the optional fitting is for PhoneWindow's
 	 * content listener, which ATL's window has no counterpart for */
-	public void makeOptionalFitsSystemWindows() {}
+	public void makeOptionalFitsSystemWindows() {
+		mViewFlags |= OPTIONAL_FITS_SYSTEM_WINDOWS;
+	}
 
 
 	/* AOSP View.setScrollContainer()/isScrollContainer(): PFLAG_SCROLL_CONTAINER, counted (PFLAG_SCROLL_CONTAINER_ADDED)
@@ -3680,6 +3725,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 	 * their GTK path (dispatchHoverEvent() is called from the hover controllers). */
 	@Export
 	public boolean dispatchGenericMotionEvent(MotionEvent event) {
+		if (routeCapturedMouse(event)) return true;
 		final int source = event.getSource();
 		if ((source & InputDevice.SOURCE_CLASS_POINTER) != 0) {
 			final int action = event.getAction();
@@ -3719,7 +3765,9 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 		return false;
 	}
 
-	protected boolean awakenScrollBars() { return false; }
+	protected boolean awakenScrollBars() {
+		return awakenScrollBars(getScrollBarDefaultDelayBeforeFade(), true);
+	}
 
 	protected native boolean native_getMatrix(long widget, long matrix);
 	/* as AOSP's RenderProperties.updateMatrix(): translation, then rotation and scale about the pivot; with a
@@ -4013,17 +4061,20 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 	}
 
 
-	/* AOSP View.setOnCreateContextMenuListener(): makes the view long-clickable and keeps the listener
-	 * (ATL shows no context menus, see showContextMenu()) */
+	/* A context menu also enables long presses on its source view. */
 	public void setOnCreateContextMenuListener(View.OnCreateContextMenuListener l) {
 		if (!isLongClickable())
 			setLongClickable(true);
 		getListenerInfo().mOnCreateContextMenuListener = l;
 	}
 
-	protected void onAnimationStart() {}
+	protected void onAnimationStart() {
+		mPrivateFlags |= PFLAG_ANIMATION_STARTED;
+	}
 
-	protected void onAnimationEnd() {}
+	protected void onAnimationEnd() {
+		mPrivateFlags &= ~PFLAG_ANIMATION_STARTED;
+	}
 
 	/**
 	 * Start the specified animation now.
@@ -4065,7 +4116,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 			animationTransformation = new Transformation();
 		animationTransformation.clear();
 		boolean more = a.getTransformation(drawingTime, animationTransformation, 1f);
-		boolean ended = animationMore && !more && a.hasEnded();
+		boolean ended = (animationMore || (mPrivateFlags & PFLAG_ANIMATION_STARTED) != 0) && !more && a.hasEnded();
 		animationMore = more;
 		if (ended) {
 			// not while GTK draws; after the listener of the animation (it may change the visibility)
@@ -4091,7 +4142,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 	}
 
 	public Display getDisplay() {
-		return new Display();
+		return Display.DEFAULT;
 	}
 
 	private int importantForAccessibility;
@@ -4436,7 +4487,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 		return false;
 	}
 
-	public int getWindowVisibility() { return VISIBLE; }
+	public int getWindowVisibility() { return mWindowVisibility; }
 
 	public float getAlpha() { return alpha; }
 
@@ -4677,6 +4728,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 	/* AOSP, without scroll indicators and bars; ATL: the bounds are computed on each draw, there is
 	 * no setFrame() to tell about a size change */
 	public void onDrawForeground(Canvas canvas) {
+		if (mHorizontalScrollBarEnabled || mVerticalScrollBarEnabled) drawScrollBars(canvas);
 		final Drawable foreground = mForegroundInfo != null ? mForegroundInfo.mDrawable : null;
 		if (foreground != null) {
 			final Rect selfBounds = mForegroundInfo.mSelfBounds;
@@ -4777,6 +4829,8 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 		if (attachedToWindow)
 			return;
 		attachedToWindow = true;
+		mWindowVisibility = parent instanceof View && ((View)parent).attachedToWindow
+				? ((View)parent).getWindowVisibility() : VISIBLE;
 		attachedWindow = native_get_window(widget);
 		mWindowAttachCount++;
 		// We will need to evaluate the drawable state at least once.
@@ -4787,8 +4841,8 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 		onAttachedToWindow();
 		/* AOSP View.dispatchAttachedToWindow(): the window the view joined is visible; the view hears it, and that it
 		 * is visible itself if it and its ancestors are */
-		onWindowVisibilityChanged(VISIBLE);
-		if (isShown()) {
+		onWindowVisibilityChanged(mWindowVisibility);
+		if (mWindowVisibility == VISIBLE && isShown()) {
 			onVisibilityAggregated(true);
 		}
 
@@ -4815,6 +4869,13 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 		if (!attachedToWindow)
 			return;
 		/* AOSP View.dispatchDetachedFromWindow(): the window is gone for the view */
+		mWindowVisibility = GONE;
+		mHardwareDraw = false;
+		mDragAxis = 0;
+		if (mFadeInvalidation != null) removeCallbacks(mFadeInvalidation);
+		if (mEffectNode != null) mEffectNode.discardDisplayList();
+		clearAccessibilityFocus();
+		if (mCapturedView != null || getRootView().mCapturedView == this) releasePointerCapture();
 		onWindowVisibilityChanged(GONE);
 		if (isShown()) {
 			onVisibilityAggregated(false);
@@ -4844,8 +4905,11 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 		if (keepScreenOn)
 			gtk(() -> native_keep_screen_on(widget, true));
 		if (floating_observer != null) {
-			getViewTreeObserver().merge(floating_observer);
-			floating_observer = null;
+			ViewTreeObserver attached = getViewTreeObserver();
+			if (attached != floating_observer) {
+				attached.merge(floating_observer);
+				floating_observer = null;
+			}
 		}
 	}
 
@@ -5045,11 +5109,16 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 	}
 
 	@Export
-	public boolean onInterceptTouchEvent(MotionEvent event) { return false; }
+	public boolean onInterceptTouchEvent(MotionEvent event) {
+		return event.getActionMasked() == MotionEvent.ACTION_DOWN
+				&& event.isFromSource(InputDevice.SOURCE_MOUSE)
+				&& (event.getButtonState() & MotionEvent.BUTTON_PRIMARY) != 0
+				&& isOnScrollbarThumb(event.getX(), event.getY());
+	}
 
 	@Export
 	public boolean dispatchTouchEvent(MotionEvent event) {
-		return onTouchEventInternal(event, false);
+		return routeCapturedMouse(event) || onTouchEventInternal(event, false);
 	}
 
 	public boolean canScrollHorizontally(int direction) {
@@ -5233,24 +5302,23 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 	/* AOSP View.getWindowSystemUiVisibility(): the system UI flags the window has got, which here are the ones the
 	 * last setSystemUiVisibility() of a view of the window set */
 	public int getWindowSystemUiVisibility() {
-		return isAttachedToWindow() ? getRootView().system_ui_visibility : 0;
+		if (!isAttachedToWindow()) return 0;
+		View root = getRootView();
+		return root.system_ui_visibility & ~root.mDisabledSystemUiVisibility & ~mDisabledSystemUiVisibility;
 	}
 
 	/** @hide AOSP View.setDisabledSystemUiVisibility(): the system UI flags the window may not use while the
-	 * action bar shows an action mode (ViewRootImpl takes them out). ATL's window has no system bars that
-	 * the flags would hide, so there is nothing to take out. */
+	 * action bar shows an action mode. Keep the requested flags for restoration. */
 	public void setDisabledSystemUiVisibility(int flags) {
+		if (mDisabledSystemUiVisibility == flags) return;
+		mDisabledSystemUiVisibility = flags;
+		if (attachedToWindow) setSystemUiVisibility(system_ui_visibility);
 	}
 
-	/** @hide AOSP View.hasContentOnApplyWindowInsetsListener(): whether the window applies the insets to its
-	 * content, which AOSP's window does by default (Window.setDecorFitsSystemWindows(true)); ATL's window
-	 * always fits its content (setDecorFitsSystemWindows() changes nothing), so it is the case for every
-	 * attached view */
 	protected boolean hasContentOnApplyWindowInsetsListener() {
-		return isAttachedToWindow();
+		Window window = getAttachedWindow();
+		return window != null && window.decorFitsSystemWindows();
 	}
-
-
 
 	public ColorStateList getBackgroundTintList() { return mBackgroundTintList; }
 
@@ -5319,10 +5387,12 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 		mScrollBarSize = scrollBarSize;
 	}
 
-	/* AOSP View.getAttributeSourceResourceMap(): empty unless the developer option "view attribute inspection"
-	 * (sDebugViewAttributes) recorded the sources, which ATL does not have */
+	private static final boolean INSPECT_ATTRIBUTES = Boolean.getBoolean("debug.view.attributes");
+	private static final boolean DEBUG_LAYOUT = Boolean.getBoolean("debug.layout");
+	private Map<Integer, Integer> mAttributeSources;
+
 	public Map<Integer, Integer> getAttributeSourceResourceMap() {
-		return new HashMap<>();
+		return mAttributeSources == null ? new HashMap<>() : new HashMap<>(mAttributeSources);
 	}
 
 	/* AOSP View.setVerticalScrollbarThumbDrawable()/getVerticalScrollbarThumbDrawable(): kept for the getter, ATL
@@ -5330,6 +5400,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 	private Drawable mVerticalScrollbarThumbDrawable;
 	public void setVerticalScrollbarThumbDrawable(Drawable drawable) {
 		mVerticalScrollbarThumbDrawable = drawable;
+		invalidate();
 	}
 	public Drawable getVerticalScrollbarThumbDrawable() {
 		return mVerticalScrollbarThumbDrawable;
@@ -5637,7 +5708,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 	}
 
 	public boolean isHardwareAccelerated() {
-		return false;
+		return mHardwareDraw && attachedToWindow;
 	}
 
 	private Rect clipBounds;
@@ -5812,9 +5883,20 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 		return getWindowToken();
 	}
 
-	public int getVerticalScrollbarWidth() { return 0; }
+	public int getVerticalScrollbarWidth() {
+		if (!mVerticalScrollBarEnabled && mVerticalScrollbarThumbDrawable == null && mScrollBarSize < 0) return 0;
+		int width = mVerticalScrollbarThumbDrawable == null ? 0 : mVerticalScrollbarThumbDrawable.getIntrinsicWidth();
+		return width > 0 ? width : getScrollBarSize();
+	}
 
-	public void saveAttributeDataForStyleable(Context ctxt, int[] styleable, AttributeSet attrs, TypedArray t, int defStyleAttr, int defStyleRes) {}
+	public void saveAttributeDataForStyleable(Context ctxt, int[] styleable, AttributeSet attrs, TypedArray t, int defStyleAttr, int defStyleRes) {
+		if (!INSPECT_ATTRIBUTES) return;
+		if (mAttributeSources == null) mAttributeSources = new HashMap<>();
+		for (int i = 0; i < t.getIndexCount(); i++) {
+			int index = t.getIndex(i);
+			mAttributeSources.put(styleable[index], t.getSourceStyleResourceId(index, 0));
+		}
+	}
 
 	public final View requireViewById(int id) {
 		View view = findViewById(id);
@@ -5845,6 +5927,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 
 	/* like AOSP: the window focus change reaches every view of the window */
 	public void dispatchWindowFocusChanged(boolean hasFocus) {
+		if (!hasFocus && mCapturedView != null) releasePointerCapture();
 		onWindowFocusChanged(hasFocus);
 	}
 
@@ -5932,6 +6015,12 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 
 	public boolean performAccessibilityActionInternal(int action, Bundle arguments) {
 		switch (action) {
+		case AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS:
+			return requestAccessibilityFocus();
+		case AccessibilityNodeInfo.ACTION_CLEAR_ACCESSIBILITY_FOCUS:
+			if (!isAccessibilityFocused()) return false;
+			clearAccessibilityFocus();
+			return true;
 		case AccessibilityNodeInfo.ACTION_CLICK:
 			if (isClickable()) {
 				performClick();
@@ -5972,7 +6061,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 		return false;
 	}
 
-	public boolean isDirty() { return false; }
+	public boolean isDirty() { return (mPrivateFlags & PFLAG_DIRTY) != 0; }
 
 	public float getX() {
 		return getLeft() + getTranslationX();
@@ -5996,7 +6085,15 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 
 	public void setAccessibilityHeading(boolean heading) { accessibilityHeading = heading; }
 
-	public WindowInsets computeSystemWindowInsets(WindowInsets insets, Rect contentInsets) { return insets; }
+	public WindowInsets computeSystemWindowInsets(WindowInsets insets, Rect contentInsets) {
+		if ((mViewFlags & OPTIONAL_FITS_SYSTEM_WINDOWS) != 0 && attachedToWindow
+				&& !hasContentOnApplyWindowInsetsListener()) {
+			contentInsets.setEmpty();
+			return insets;
+		}
+		contentInsets.set(insets.getSystemWindowInsetsAsRect());
+		return insets.consumeSystemWindowInsets().inset(contentInsets);
+	}
 
 	public boolean isDuplicateParentStateEnabled() { return duplicate_parent_state; }
 
@@ -6178,7 +6275,14 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 		return mDrawingCache;
 	}
 
-	public void announceForAccessibility(CharSequence text) {}
+	public void announceForAccessibility(CharSequence text) {
+		if (parent == null || !AccessibilityManager.getInstance(context).isEnabled()) return;
+		AccessibilityEvent event = AccessibilityEvent.obtain(AccessibilityEvent.TYPE_ANNOUNCEMENT);
+		onInitializeAccessibilityEvent(event);
+		event.getText().add(text);
+		event.setContentDescription(null);
+		parent.requestSendAccessibilityEvent(this, event);
+	}
 
 	public WindowInsetsController getWindowInsetsController() {
 		/* like AOSP: the controller of the window the view is attached to; before that the one of the
@@ -6392,9 +6496,45 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 	public boolean isForceDarkAllowed() {
 		return mForceDarkAllowed;
 	}
-	public void setWindowInsetsAnimationCallback(WindowInsetsAnimation.Callback callback) {}
-	public void setViewTranslationCallback(ViewTranslationCallback callback) {}
-	public void clearViewTranslationCallback() {}
+	private WindowInsetsAnimation.Callback mInsetsAnimationCallback;
+	private ViewTranslationCallback mTranslationCallback;
+
+	public void setWindowInsetsAnimationCallback(WindowInsetsAnimation.Callback callback) {
+		mInsetsAnimationCallback = callback;
+	}
+
+	final boolean stopsInsetsAnimation() {
+		return mInsetsAnimationCallback != null && mInsetsAnimationCallback.getDispatchMode()
+				== WindowInsetsAnimation.Callback.DISPATCH_MODE_STOP;
+	}
+
+	public void dispatchWindowInsetsAnimationPrepare(WindowInsetsAnimation animation) {
+		if (mInsetsAnimationCallback != null) mInsetsAnimationCallback.onPrepare(animation);
+	}
+
+	public WindowInsetsAnimation.Bounds dispatchWindowInsetsAnimationStart(WindowInsetsAnimation animation,
+			WindowInsetsAnimation.Bounds bounds) {
+		return mInsetsAnimationCallback == null ? bounds : mInsetsAnimationCallback.onStart(animation, bounds);
+	}
+
+	public WindowInsets dispatchWindowInsetsAnimationProgress(WindowInsets insets,
+			java.util.List<WindowInsetsAnimation> runningAnimations) {
+		return mInsetsAnimationCallback == null ? insets : mInsetsAnimationCallback.onProgress(insets, runningAnimations);
+	}
+
+	public void dispatchWindowInsetsAnimationEnd(WindowInsetsAnimation animation) {
+		if (mInsetsAnimationCallback != null) mInsetsAnimationCallback.onEnd(animation);
+	}
+
+	public void setViewTranslationCallback(ViewTranslationCallback callback) {
+		mTranslationCallback = callback;
+	}
+	public ViewTranslationCallback getViewTranslationCallback() {
+		return mTranslationCallback;
+	}
+	public void clearViewTranslationCallback() {
+		mTranslationCallback = null;
+	}
 	/* as AOSP: from the view's coordinates to those of its window (Compose positions its popups by
 	 * this on API 29+) */
 	public void transformMatrixToGlobal(Matrix matrix) {
@@ -6418,22 +6558,88 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 		if (!hasIdentityMatrix())
 			matrix.postConcat(getInverseMatrix());
 	}
-	/* AOSP View.requestPointerCapture()/releasePointerCapture()/hasPointerCapture(): through ViewRootImpl to the
-	 * input system; ATL has no pointer capture (no GTK pointer lock), so a request is never granted */
-	public void requestPointerCapture() {}
-
-	/* AOSP View.POINTER_CAPTURE_MODE_*: the capture modes of requestPointerCapture(int) */
+	// GTK does not provide a global lock. Route mouse input received by this hierarchy
+	// to its capture owner until the window loses focus or the owner detaches.
 	public static final int POINTER_CAPTURE_MODE_UNCAPTURED = 0;
 	public static final int POINTER_CAPTURE_MODE_ABSOLUTE = 1;
 	public static final int POINTER_CAPTURE_MODE_RELATIVE = 2;
+	private View mCapturedView;
+	private int mCaptureMode;
+	private float mCaptureX, mCaptureY;
+	private boolean mHasCaptureLocation;
+	private OnCapturedPointerListener mCapturedPointerListener;
 
-	/* AOSP View.requestPointerCapture(int): as requestPointerCapture(), never granted in ATL */
-	public void requestPointerCapture(int mode) {}
+	public interface OnCapturedPointerListener {
+		boolean onCapturedPointer(View view, MotionEvent event);
+	}
 
-	public void releasePointerCapture() {}
+	public void setOnCapturedPointerListener(OnCapturedPointerListener listener) {
+		mCapturedPointerListener = listener;
+	}
+
+	public void requestPointerCapture() {
+		requestPointerCapture(POINTER_CAPTURE_MODE_RELATIVE);
+	}
+
+	public void requestPointerCapture(int mode) {
+		if (mode == POINTER_CAPTURE_MODE_UNCAPTURED) {
+			releasePointerCapture();
+			return;
+		}
+		if (mode != POINTER_CAPTURE_MODE_ABSOLUTE && mode != POINTER_CAPTURE_MODE_RELATIVE)
+			throw new IllegalArgumentException("Unknown pointer capture mode");
+		if (!attachedToWindow || !hasWindowFocus()) return;
+		View root = getRootView();
+		if (root.mCapturedView == this && root.mCaptureMode == mode) return;
+		View old = root.mCapturedView;
+		root.mCapturedView = this;
+		root.mCaptureMode = mode;
+		root.mHasCaptureLocation = false;
+		if (old != null && old != this) old.onPointerCaptureChange(false);
+		if (old != this) onPointerCaptureChange(true);
+	}
+
+	public void releasePointerCapture() {
+		View root = getRootView();
+		View old = root.mCapturedView;
+		if (old == null) return;
+		root.mCapturedView = null;
+		root.mCaptureMode = POINTER_CAPTURE_MODE_UNCAPTURED;
+		old.onPointerCaptureChange(false);
+	}
 
 	public boolean hasPointerCapture() {
-		return false;
+		return attachedToWindow && getRootView().mCapturedView != null;
+	}
+
+	public void onPointerCaptureChange(boolean hasCapture) {}
+	public boolean onCapturedPointerEvent(MotionEvent event) { return false; }
+
+	public boolean dispatchCapturedPointerEvent(MotionEvent event) {
+		if (!hasPointerCapture()) return false;
+		return (mCapturedPointerListener != null && mCapturedPointerListener.onCapturedPointer(this, event))
+				|| onCapturedPointerEvent(event);
+	}
+
+	final boolean routeCapturedMouse(MotionEvent event) {
+		if (mCapturedView == null) return false;
+		if (event.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE))
+			return mCapturedView.dispatchCapturedPointerEvent(event);
+		if (!event.isFromSource(InputDevice.SOURCE_MOUSE)) return false;
+		if (mCaptureMode == POINTER_CAPTURE_MODE_ABSOLUTE)
+			return mCapturedView.dispatchCapturedPointerEvent(event);
+		MotionEvent relative = MotionEvent.obtainNoHistory(event);
+		try {
+			float x = event.getX(), y = event.getY();
+			relative.setLocation(mHasCaptureLocation ? x - mCaptureX : 0, mHasCaptureLocation ? y - mCaptureY : 0);
+			relative.setSource(InputDevice.SOURCE_MOUSE_RELATIVE);
+			mHasCaptureLocation = true;
+			mCaptureX = x;
+			mCaptureY = y;
+			return mCapturedView.dispatchCapturedPointerEvent(relative);
+		} finally {
+			relative.recycle();
+		}
 	}
 
 	/* AOSP View.setAnimationMatrix()/getAnimationMatrix(): RenderNode keeps a copy, applied outside the view's own
@@ -6519,11 +6725,20 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 	public CharSequence getAccessibilityPaneTitle() { return accessibilityPaneTitle; }
 	public void setStateDescription(CharSequence description) { stateDescription = description; }
 	public CharSequence getStateDescription() { return stateDescription; }
-	public void setRenderEffect(android.graphics.RenderEffect renderEffect) {}
-	/* AOSP View.isShowingLayoutBounds(): DEBUG_DRAW || mAttachInfo.mDebugLayout, both only set by the developer
-	 * option "Show layout bounds" (debug.layout), which ATL does not have */
+	public void setRenderEffect(android.graphics.RenderEffect effect) {
+		if (effect == null) {
+			if (mEffectNode == null) return;
+			mEffectNode.discardDisplayList();
+			mEffectNode = null;
+		} else {
+			if (mEffectNode == null) mEffectNode = new android.graphics.RenderNode("View");
+			if (!mEffectNode.setRenderEffect(effect)) return;
+		}
+		invalidate();
+	}
+
 	public boolean isShowingLayoutBounds() {
-		return false;
+		return DEBUG_LAYOUT && attachedToWindow;
 	}
 
 	/* AOSP View.callOnClick() */
@@ -6571,7 +6786,31 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 		return insets;
 	}
 
-	public boolean isAccessibilityFocused() { return false; }
+	private View mAccessibilityFocus;
+
+	public boolean isAccessibilityFocused() {
+		return getRootView().mAccessibilityFocus == this;
+	}
+
+	public boolean requestAccessibilityFocus() {
+		AccessibilityManager manager = AccessibilityManager.getInstance(context);
+		if (!manager.isEnabled() || !manager.isTouchExplorationEnabled() || !isVisibleToUser()) return false;
+		View root = getRootView();
+		if (root.mAccessibilityFocus == this) return false;
+		if (root.mAccessibilityFocus != null) root.mAccessibilityFocus.clearAccessibilityFocus();
+		root.mAccessibilityFocus = this;
+		invalidate();
+		sendAccessibilityEvent(AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED);
+		return true;
+	}
+
+	public void clearAccessibilityFocus() {
+		View root = getRootView();
+		if (root.mAccessibilityFocus != this) return;
+		root.mAccessibilityFocus = null;
+		invalidate();
+		sendAccessibilityEvent(AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUS_CLEARED);
+	}
 
 
 	public OnFocusChangeListener getOnFocusChangeListener() { return onFocusChangeListener; }
@@ -7004,9 +7243,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 		mFocusedByDefault = isFocusedByDefault;
 	}
 
-	/* AOSP: the scroll bars and the fading edges are drawn by the view's own renderer. A GTK scrolled view draws
-	 * its own, so these keep what the app set and the view draws neither; awakenScrollBars() reports that no
-	 * scroll bar was shown (AOSP: false when the view has none to show). */
+	/* Native GTK scrollers draw their own bars. Java-scrolled content uses the metrics below. */
 	private boolean mHorizontalScrollBarEnabled;
 	private boolean mVerticalScrollBarEnabled;
 	private boolean mHorizontalFadingEdgeEnabled;
@@ -7019,6 +7256,8 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 
 	public void setHorizontalScrollBarEnabled(boolean enabled) {
 		mHorizontalScrollBarEnabled = enabled;
+		mViewFlags = enabled ? mViewFlags | SCROLLBARS_HORIZONTAL : mViewFlags & ~SCROLLBARS_HORIZONTAL;
+		invalidate();
 	}
 
 	public boolean isVerticalScrollBarEnabled() {
@@ -7027,6 +7266,8 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 
 	public void setVerticalScrollBarEnabled(boolean enabled) {
 		mVerticalScrollBarEnabled = enabled;
+		mViewFlags = enabled ? mViewFlags | SCROLLBARS_VERTICAL : mViewFlags & ~SCROLLBARS_VERTICAL;
+		invalidate();
 	}
 
 	public boolean isHorizontalFadingEdgeEnabled() {
@@ -7077,12 +7318,110 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 		return computeHorizontalScrollOffset() + computeHorizontalScrollExtent() < computeHorizontalScrollRange() ? 1.0f : 0.0f;
 	}
 
+	private long mFadeStart;
+	private Rect mThumbBounds;
+	private Drawable mDefaultThumb;
+	private Runnable mFadeInvalidation;
+	private int mDragAxis;
+	private float mDragOffset;
+
 	protected boolean awakenScrollBars(int startDelay) {
-		return false;
+		return awakenScrollBars(startDelay, true);
 	}
 
 	protected boolean awakenScrollBars(int startDelay, boolean invalidate) {
-		return false;
+		if (!mFadeScrollBars || !(mHorizontalScrollBarEnabled || mVerticalScrollBarEnabled)) return false;
+		mFadeStart = android.os.SystemClock.uptimeMillis() + Math.max(0, startDelay);
+		if (invalidate) invalidate();
+		if (attachedToWindow) {
+			if (mFadeInvalidation == null) mFadeInvalidation = this::invalidate;
+			removeCallbacks(mFadeInvalidation);
+			getHandler().postAtTime(mFadeInvalidation, mFadeStart);
+		}
+		return true;
+	}
+
+	private boolean thumbBounds(boolean vertical) {
+		int range = vertical ? computeVerticalScrollRange() : computeHorizontalScrollRange();
+		int extent = vertical ? computeVerticalScrollExtent() : computeHorizontalScrollExtent();
+		if (extent <= 0 || range <= extent) return false;
+		int size = vertical ? getVerticalScrollbarWidth() : getScrollBarSize();
+		int track = vertical ? getHeight() : getWidth();
+		if (size <= 0 || track <= 0) return false;
+		int length = Math.min(track, Math.max(size * 2, Math.round(track * ((float)extent / range))));
+		int offset = vertical ? computeVerticalScrollOffset() : computeHorizontalScrollOffset();
+		int start = Math.round((track - length) * Math.max(0f, Math.min(1f, (float)offset / (range - extent))));
+		if (mThumbBounds == null) mThumbBounds = new Rect();
+		if (vertical) {
+			boolean onLeft = mVerticalScrollbarPosition == 1 || (mVerticalScrollbarPosition == 0 && isLayoutRtl());
+			int left = onLeft ? 0 : getWidth() - size;
+			mThumbBounds.set(left, start, left + size, start + length);
+		} else {
+			mThumbBounds.set(start, getHeight() - size, start + length, getHeight());
+		}
+		return true;
+	}
+
+	private void drawScrollBars(Canvas canvas) {
+		int alpha = 255;
+		if (mFadeScrollBars && mDragAxis == 0) {
+			long elapsed = android.os.SystemClock.uptimeMillis() - mFadeStart;
+			if (elapsed >= 0) {
+				int duration = getScrollBarFadeDuration();
+				if (elapsed >= duration) return;
+				alpha -= (int)(elapsed * 255 / duration);
+				postInvalidateOnAnimation();
+			}
+		}
+		if (mVerticalScrollBarEnabled && thumbBounds(true)) drawThumb(canvas, mVerticalScrollbarThumbDrawable, alpha);
+		if (mHorizontalScrollBarEnabled && thumbBounds(false)) drawThumb(canvas, null, alpha);
+	}
+
+	private void drawThumb(Canvas canvas, Drawable thumb, int alpha) {
+		if (thumb == null) {
+			if (mDefaultThumb == null) mDefaultThumb = new ColorDrawable(0x66000000);
+			thumb = mDefaultThumb;
+		}
+		int original = thumb.getAlpha();
+		thumb.setBounds(mThumbBounds);
+		if (alpha < 255) thumb.setAlpha(original * alpha / 255);
+		thumb.draw(canvas);
+		if (alpha < 255) thumb.setAlpha(original);
+	}
+
+	final boolean isOnScrollbarThumb(float x, float y) {
+		return (mVerticalScrollBarEnabled && thumbBounds(true) && mThumbBounds.contains((int)x, (int)y))
+				|| (mHorizontalScrollBarEnabled && thumbBounds(false) && mThumbBounds.contains((int)x, (int)y));
+	}
+
+	private boolean dragScrollBar(MotionEvent event) {
+		int action = event.getActionMasked();
+		if (action == MotionEvent.ACTION_DOWN && event.isFromSource(InputDevice.SOURCE_MOUSE)
+				&& (event.getButtonState() & MotionEvent.BUTTON_PRIMARY) != 0) {
+			int x = (int)event.getX(), y = (int)event.getY();
+			if (mVerticalScrollBarEnabled && thumbBounds(true) && mThumbBounds.contains(x, y)) {
+				mDragAxis = SCROLL_AXIS_VERTICAL;
+				mDragOffset = y - mThumbBounds.top;
+			} else if (mHorizontalScrollBarEnabled && thumbBounds(false) && mThumbBounds.contains(x, y)) {
+				mDragAxis = SCROLL_AXIS_HORIZONTAL;
+				mDragOffset = x - mThumbBounds.left;
+			}
+		}
+		if (mDragAxis == 0) return false;
+		if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+			mDragAxis = 0;
+			awakenScrollBars();
+		} else if (action == MotionEvent.ACTION_MOVE) {
+			boolean vertical = mDragAxis == SCROLL_AXIS_VERTICAL;
+			if (!thumbBounds(vertical)) return true;
+			int track = vertical ? getHeight() - mThumbBounds.height() : getWidth() - mThumbBounds.width();
+			if (track <= 0) return true;
+			float pos = (vertical ? event.getY() : event.getX()) - mDragOffset;
+			float fraction = Math.max(0f, Math.min(1f, pos / track));
+			if (vertical) scrollTo(scrollX, Math.round(fraction * (computeVerticalScrollRange() - computeVerticalScrollExtent())));
+			else scrollTo(Math.round(fraction * (computeHorizontalScrollRange() - computeHorizontalScrollExtent())), scrollY);
+		}
+		return true;
 	}
 
 	/* AOSP View.getSolidColor(): the color a view with a fading edge fades to; 0, no color, by default */
@@ -7288,22 +7627,24 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 		}
 	}
 
-	/* AOSP View.fitSystemWindowsInt() and computeSystemWindowInsets() (not optional): the view takes all of
-	 * the system window insets as its padding (applyInsets()) */
+	/* Apply the local share of the insets as padding. */
 	private boolean fitSystemWindowsInt(Rect insets) {
 		if ((mViewFlags & FITS_SYSTEM_WINDOWS) == FITS_SYSTEM_WINDOWS) {
-			setPadding(insets.left, insets.top, insets.right, insets.bottom);
-			return new WindowInsets(insets).consumeSystemWindowInsets().isSystemWindowInsetsConsumed();
+			Rect local = new Rect();
+			WindowInsets remaining = computeSystemWindowInsets(new WindowInsets(insets), local);
+			setPadding(local.left, local.top, local.right, local.bottom);
+			return remaining.isSystemWindowInsetsConsumed();
 		}
 		return false;
 	}
 
-	/* AOSP View.onWindowVisibilityChanged(): a view is told when the visibility of its window changes; ATL's window
-	 * is visible while the view is attached */
 	protected void onWindowVisibilityChanged(int visibility) {
+		if (visibility != VISIBLE && mCapturedView != null) releasePointerCapture();
+		if (visibility == VISIBLE) awakenScrollBars();
 	}
 
 	public void dispatchWindowVisibilityChanged(int visibility) {
+		mWindowVisibility = visibility;
 		onWindowVisibilityChanged(visibility);
 	}
 
@@ -7557,18 +7898,30 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 		return mAutoHandwritingEnabled;
 	}
 
-	/* AOSP View.onCreateContextMenu(ContextMenu): empty hook; ATL never shows context menus */
+	/** Called before the listener of a context menu. */
 	protected void onCreateContextMenu(ContextMenu menu) {}
 
-	/* AOSP View.showContextMenu(): ATL has no context menus (the OnCreateContextMenuListener is never asked), so
-	 * no menu is shown and AOSP's answer for a view whose menu could not be shown is false */
+	protected ContextMenu.ContextMenuInfo getContextMenuInfo() {
+		return null;
+	}
+
+	public void createContextMenu(ContextMenu menu) {
+		ContextMenu.ContextMenuInfo info = getContextMenuInfo();
+		if (menu instanceof com.android.internal.view.menu.MenuBuilder)
+			((com.android.internal.view.menu.MenuBuilder)menu).setCurrentMenuInfo(info);
+		onCreateContextMenu(menu);
+		if (mListenerInfo != null && mListenerInfo.mOnCreateContextMenuListener != null)
+			mListenerInfo.mOnCreateContextMenuListener.onCreateContextMenu(menu, this, info);
+		if (parent instanceof View) ((View)parent).createContextMenu(menu);
+	}
+
 	public boolean showContextMenu() {
-		return false;
+		return parent != null && parent.showContextMenuForChild(this);
 	}
 
 	/* AOSP View.showContextMenu(float, float): anchored at the view-relative position, asked of the parent chain */
 	public boolean showContextMenu(float x, float y) {
-		return getParent().showContextMenuForChild(this, x, y);
+		return parent != null && parent.showContextMenuForChild(this, x, y);
 	}
 
 	/* AOSP View.OnUnhandledKeyEventListener: asked after the tree did not handle a key, the listeners of the
@@ -7799,9 +8152,18 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 	public void autofill(AutofillValue value) {
 	}
 
-	/* AOSP View.autofill(SparseArray<AutofillValue>): only in autofill compatibility mode (an autofill service with
-	 * a compat allowlist), which ATL does not have, so nothing is filled */
+	/* Compatibility path for virtual editors exposed through an accessibility provider. */
 	public void autofill(android.util.SparseArray<AutofillValue> values) {
+		AccessibilityNodeProvider provider = getAccessibilityNodeProvider();
+		if (provider == null) return;
+		for (int i = 0; i < values.size(); i++) {
+			AutofillValue value = values.valueAt(i);
+			if (value != null && value.isText()) {
+				Bundle args = new Bundle();
+				args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value.getTextValue());
+				provider.performAction(values.keyAt(i), AccessibilityNodeInfo.ACTION_SET_TEXT, args);
+			}
+		}
 	}
 
 	public int getImportantForAutofill() {
@@ -7976,9 +8338,52 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 
 	/* AOSP: views that draw virtual children (a calendar's cells) fill them here */
 	public void onProvideVirtualStructure(ViewStructure structure) {
+		provideVirtualStructure(structure, false);
 	}
 
 	public void onProvideAutofillVirtualStructure(ViewStructure structure, int flags) {
+		provideVirtualStructure(structure, true);
+	}
+
+	private void provideVirtualStructure(ViewStructure structure, boolean autofill) {
+		AccessibilityNodeProvider provider = getAccessibilityNodeProvider();
+		if (provider == null) return;
+		AccessibilityNodeInfo root = provider.createAccessibilityNodeInfo(AccessibilityNodeProvider.HOST_VIEW_ID);
+		if (root != null)
+			appendVirtualChildren(provider, root, structure, autofill, new java.util.HashSet<Integer>());
+	}
+
+	private void appendVirtualChildren(AccessibilityNodeProvider provider, AccessibilityNodeInfo parent,
+			ViewStructure structure, boolean autofill, java.util.Set<Integer> seen) {
+		for (int i = 0; i < parent.getChildCount(); i++) {
+			int id = AccessibilityNodeInfo.getVirtualDescendantId(parent.getChildId(i));
+			if (id == AccessibilityNodeProvider.HOST_VIEW_ID || !seen.add(id)) continue;
+			AccessibilityNodeInfo node = provider.createAccessibilityNodeInfo(id);
+			if (node == null) continue;
+			ViewStructure child = structure.newChild(structure.addChildCount(1));
+			Rect rect = child.getTempRect();
+			node.getBoundsInParent(rect);
+			child.setDimens(rect.left, rect.top, 0, 0, rect.width(), rect.height());
+			if (node.getClassName() != null) child.setClassName(node.getClassName().toString());
+			child.setContentDescription(node.getContentDescription());
+			child.setVisibility(node.isVisibleToUser() ? VISIBLE : INVISIBLE);
+			child.setEnabled(node.isEnabled());
+			child.setFocused(node.isFocused());
+			child.setFocusable(node.isFocusable());
+			child.setClickable(node.isClickable());
+			child.setCheckable(node.isCheckable());
+			child.setChecked(node.isChecked());
+			if (!node.isPassword()) child.setText(node.getText());
+			if (autofill) {
+				child.setAutofillId(getAutofillId(), id);
+				child.setDataIsSensitive(true);
+				if (node.isEditable()) {
+					child.setAutofillType(AUTOFILL_TYPE_TEXT);
+					if (node.getText() != null) child.setAutofillValue(AutofillValue.forText(node.getText()));
+				}
+			}
+			appendVirtualChildren(provider, node, child, autofill, seen);
+		}
 	}
 
 	public void dispatchProvideStructure(ViewStructure structure) {

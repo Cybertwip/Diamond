@@ -377,6 +377,9 @@ public class ApplicationInfo extends PackageItemInfo implements android.os.Parce
 	/** Value for {@link #privateFlags}: the application may hold privileged permissions. @hide */
 	public static final int PRIVATE_FLAG_PRIVILEGED = 1 << 3;
 
+	/** The package is installed as an instant app for this user. @hide */
+	public static final int PRIVATE_FLAG_INSTANT = 1 << 7;
+
 	/**
 	 * Value for {@link #privateFlags}: When set, the application will only have its splits loaded
 	 * if they are required to load a component. Splits can be loaded on demand using the
@@ -587,6 +590,10 @@ public class ApplicationInfo extends PackageItemInfo implements android.os.Parce
 		return (privateFlags & ApplicationInfo.PRIVATE_FLAG_ISOLATED_SPLIT_LOADING) != 0;
 	}
 
+	public boolean isInstantApp() {
+		return (privateFlags & PRIVATE_FLAG_INSTANT) != 0;
+	}
+
 	public boolean hasRtlSupport() {
 		return (flags & FLAG_SUPPORTS_RTL) == FLAG_SUPPORTS_RTL;
 	}
@@ -793,7 +800,7 @@ public class ApplicationInfo extends PackageItemInfo implements android.os.Parce
 	 * @hide
 	 */
 	@Override
-	protected ApplicationInfo getApplicationInfo() {
+	public ApplicationInfo getApplicationInfo() {
 		return this;
 	}
 

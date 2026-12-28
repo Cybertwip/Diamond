@@ -5,138 +5,220 @@ import android.graphics.Rect;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
-import android.util.Slog;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityManager;
+import com.android.internal.view.menu.MenuBuilder;
+import com.android.internal.view.menu.MenuPopupHelper;
 
 public class WindowManagerImpl implements WindowManager, ViewManager {
 
-	private static final String TAG = "WindowManagerImpl";
+	// A popup has one root. If its token belongs to a local window, that window's
+	// decor can also handle nested scrolling, context menus and action modes.
+	static final class WindowViewParent implements ViewParent, Runnable {
+		private final View root;
+		private final ViewGroup host;
+		private boolean traversalScheduled;
+		private boolean transientState;
+		private View focused, scroller;
 
-	/* The parent of a view added with addView(): the root of a window, like AOSP's ViewRootImpl.
-	 * GTK lays out and invalidates the window itself, and there is nothing above to intercept
-	 * touch events or to take part in nested scrolling. */
-	private static class WindowViewParent implements ViewParent {
-
-		/* AOSP ViewRootImpl.getChildVisibleRect(): the window clips, without its scroll offset; the window is
-		 * as large as its one child */
-		@Override
-		public boolean getChildVisibleRect(View child, android.graphics.Rect r, android.graphics.Point offset) {
-			return r.intersect(0, 0, child.getWidth(), child.getHeight());
+		WindowViewParent(View root, ViewGroup host) {
+			this.root = root;
+			this.host = host;
 		}
 
-		/* AOSP ViewRootImpl.bringChildToFront(): the root has one child */
-		@Override
-		public void bringChildToFront(View child) {}
-
-		/* like AOSP's ViewRootImpl.mTraversalScheduled: a layout of the window is pending */
-		boolean traversalScheduled;
-
-		@Override
-		public android.view.ViewParent getParent() {
-			return null;
+		private static ViewGroup findHost(View view, WindowManager.LayoutParams params) {
+			if (params.token == null || params.type < WindowManager.LayoutParams.FIRST_SUB_WINDOW
+					|| params.type > WindowManager.LayoutParams.LAST_SUB_WINDOW) return null;
+			android.content.Context context = view.getContext();
+			while (context instanceof android.content.ContextWrapper) {
+				if (context instanceof android.app.Activity) {
+					Window window = ((android.app.Activity)context).getWindow();
+					View decor = window == null ? null : window.peekDecorView();
+					if (decor instanceof ViewGroup && decor != view && decor.getWindowToken() == params.token)
+						return (ViewGroup)decor;
+					break;
+				}
+				context = ((android.content.ContextWrapper)context).getBaseContext();
+			}
+			return WindowManagerGlobal.getInstance().findWindowRoot(params.token);
 		}
 
-		@Override
-		public boolean isLayoutRequested() {
-			return false;
+		@Override public boolean getChildVisibleRect(View child, Rect r, android.graphics.Point offset) {
+			return child == root && r.intersect(0, 0, child.getWidth(), child.getHeight());
 		}
 
-		@Override
-		public void childHasTransientStateChanged(View child, boolean hasTransientState) {}
-
-		@Override
-		public void requestDisallowInterceptTouchEvent(boolean disallowIntercept) {}
-
-		@Override
-		public boolean onStartNestedScroll(View child, View target, int nestedScrollAxes) {
-			return false;
+		@Override public void bringChildToFront(View child) {
+			if (child == root) WindowManagerGlobal.getInstance().bringWindowToFront(root);
 		}
 
-		@Override
-		public boolean onNestedPreFling(View target, float velocityX, float velocityY) {
-			return false;
+		@Override public ViewParent getParent() {
+			return host;
 		}
 
-		@Override
-		public boolean onNestedFling(View target, float velocityX, float velocityY, boolean consumed) {
-			return false;
+		@Override public boolean isLayoutRequested() {
+			return traversalScheduled || root.isLayoutRequested();
 		}
 
-		@Override
-		public void onNestedScrollAccepted(View child, View target, int nestedScrollAxes) {}
-
-		@Override
-		public void onNestedPreScroll(View target, int dx, int dy, int[] consumed) {}
-
-		@Override
-		public void onNestedScroll(View target, int dxConsumed, int dyConsumed, int dxUnconsumed, int dyUnconsumed) {}
-
-		@Override
-		public void onStopNestedScroll(View target) {}
-
-		@Override
-		public void onDescendantInvalidated(View child, View target) {}
-
-		@Override
-		public void requestLayout() {}
-
-		/* like ViewRootImpl: the root view of the window; the focus search of a window is the focus search in it */
-		View root;
-
-		@Override
-		public View focusSearch(View v, int direction) {
-			if (!(root instanceof ViewGroup))
-				return null;
-			return FocusFinder.getInstance().findNextFocus((ViewGroup)root, v, direction);
+		@Override public void childHasTransientStateChanged(View child, boolean hasTransientState) {
+			if (child != root || host == null || transientState == hasTransientState) return;
+			transientState = hasTransientState;
+			host.childHasTransientStateChanged(child, hasTransientState);
 		}
 
-		/* ViewRootImpl.requestChildFocus()/clearChildFocus(): the window's focus is GTK's, which follows the view
-		 * that took the focus; there is nothing more to record */
-		@Override
-		public void requestChildFocus(View child, View focused) {}
+		@Override public void requestDisallowInterceptTouchEvent(boolean disallowIntercept) {
+			if (host != null) host.requestDisallowInterceptTouchEvent(disallowIntercept);
+		}
 
-		@Override
-		public void clearChildFocus(View child) {}
+		@Override public boolean onStartNestedScroll(View child, View target, int axes) {
+			return child == root && host != null && host.startNestedScroll(axes);
+		}
 
-		/* ViewRootImpl.requestSendAccessibilityEvent(): hands the event on to the AccessibilityManager, which has
-		 * no service to deliver it to; the root accepts it */
-		@Override
-		public boolean requestSendAccessibilityEvent(View child, android.view.accessibility.AccessibilityEvent event) {
+		@Override public boolean onNestedPreFling(View target, float velocityX, float velocityY) {
+			return target == scroller && host != null && host.dispatchNestedPreFling(velocityX, velocityY);
+		}
+
+		@Override public boolean onNestedFling(View target, float velocityX, float velocityY, boolean consumed) {
+			return target == scroller && host != null && host.dispatchNestedFling(velocityX, velocityY, consumed);
+		}
+
+		@Override public void onNestedScrollAccepted(View child, View target, int axes) {
+			if (child == root && host != null) scroller = target;
+		}
+
+		@Override public void onNestedPreScroll(View target, int dx, int dy, int[] consumed) {
+			if (target == scroller && host != null) host.dispatchNestedPreScroll(dx, dy, consumed, null);
+		}
+
+		@Override public void onNestedScroll(View target, int dxConsumed, int dyConsumed, int dxUnconsumed, int dyUnconsumed) {
+			if (target == scroller && host != null)
+				host.dispatchNestedScroll(dxConsumed, dyConsumed, dxUnconsumed, dyUnconsumed, null);
+		}
+
+		@Override public void onStopNestedScroll(View target) {
+			if (target != scroller || host == null) return;
+			scroller = null;
+			host.stopNestedScroll();
+		}
+
+		@Override public void onDescendantInvalidated(View child, View target) {
+			// The native widget already has its own redraw queued. Never invalidate
+			// it recursively from its own notification.
+			if (child == root) root.mPrivateFlags |= View.PFLAG_DIRTY;
+		}
+
+		@Override public void requestLayout() {
+			if (!traversalScheduled && root.parent == this) {
+				traversalScheduled = true;
+				root.getHandler().post(this);
+			}
+		}
+
+		@Override public void run() {
+			traversalScheduled = false;
+			if (root.parent == this) performUpdateViewLayout(root);
+		}
+
+		void detach() {
+			if (traversalScheduled) root.getHandler().removeCallbacks(this);
+			traversalScheduled = false;
+			if (scroller != null) onStopNestedScroll(scroller);
+			childHasTransientStateChanged(root, false);
+			clearChildFocus(root);
+		}
+
+		@Override public View focusSearch(View v, int direction) {
+			return root instanceof ViewGroup ? FocusFinder.getInstance().findNextFocus((ViewGroup)root, v, direction) : null;
+		}
+
+		@Override public void requestChildFocus(View child, View newFocus) {
+			if (child != root || focused == newFocus) return;
+			View old = focused;
+			focused = newFocus;
+			root.getViewTreeObserver().dispatchOnGlobalFocusChange(old, newFocus);
+		}
+
+		@Override public void clearChildFocus(View child) {
+			requestChildFocus(child, null);
+		}
+
+		@Override public boolean requestSendAccessibilityEvent(View child, AccessibilityEvent event) {
+			if (child != root || root.parent != this) return false;
+			AccessibilityManager manager = AccessibilityManager.getInstance(root.getContext());
+			if (!manager.isEnabled()) return false;
+			manager.sendAccessibilityEvent(event);
 			return true;
 		}
 
-		@Override
-		public void notifySubtreeAccessibilityStateChanged(View child, View source, int changeType) {}
-
-		/* ViewRootImpl.requestChildRectangleOnScreen(): scrolls the window's surface, which does not scroll */
-		@Override
-		public boolean requestChildRectangleOnScreen(View child, Rect rectangle, boolean immediate) {
-			return false;
+		@Override public void notifySubtreeAccessibilityStateChanged(View child, View source, int changeType) {
+			if (child != root || !AccessibilityManager.getInstance(root.getContext()).isEnabled()) return;
+			AccessibilityEvent event = AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED);
+			event.setContentChangeTypes(changeType);
+			source.sendAccessibilityEventUnchecked(event);
 		}
 
-		/* ATL has no context menus and no action mode */
-		@Override
-		public boolean showContextMenuForChild(View originalView) {
-			return false;
+		@Override public boolean requestChildRectangleOnScreen(View child, Rect rectangle, boolean immediate) {
+			if (child != root || host == null) return false;
+			Rect local = new Rect(rectangle);
+			int[] source = new int[2], dest = new int[2];
+			root.getLocationOnScreen(source);
+			host.getLocationOnScreen(dest);
+			local.offset(source[0] - dest[0], source[1] - dest[1]);
+			return host.requestRectangleOnScreen(local, immediate);
 		}
 
-		@Override
-		public boolean showContextMenuForChild(View originalView, float x, float y) {
-			return false;
+		@Override public boolean showContextMenuForChild(View child) {
+			return showContextMenuForChild(child, Float.NaN, Float.NaN);
 		}
 
-		@Override
-		public ActionMode startActionModeForChild(View originalView, ActionMode.Callback callback) {
-			return null;
+		@Override public boolean showContextMenuForChild(View child, float x, float y) {
+			return showMenu(child, x, y);
 		}
 
-		@Override
-		public ActionMode startActionModeForChild(View originalView, ActionMode.Callback callback, int type) {
-			return null;
+		@Override public ActionMode startActionModeForChild(View child, ActionMode.Callback callback) {
+			return startActionModeForChild(child, callback, ActionMode.TYPE_PRIMARY);
+		}
+
+		@Override public ActionMode startActionModeForChild(View child, ActionMode.Callback callback, int type) {
+			if (host != null) return host.startActionModeForChild(child, callback, type);
+			Window window = root.getAttachedWindow();
+			return window == null ? null : window.startDecorActionMode(child, callback, type);
 		}
 	}
 
+	static final class ContextMenuBuilder extends MenuBuilder implements ContextMenu {
+		ContextMenuBuilder(android.content.Context context) { super(context); }
+		public ContextMenu setHeaderTitle(int title) { setHeaderTitleInt(title); return this; }
+		public ContextMenu setHeaderTitle(CharSequence title) { setHeaderTitleInt(title); return this; }
+		public ContextMenu setHeaderIcon(int icon) { setHeaderIconInt(icon); return this; }
+		public ContextMenu setHeaderIcon(android.graphics.drawable.Drawable icon) { setHeaderIconInt(icon); return this; }
+		public ContextMenu setHeaderView(View view) { setHeaderViewInt(view); return this; }
+	}
+
+	static boolean showMenu(View child, float x, float y) {
+		if (!child.isAttachedToWindow()) return false;
+		ContextMenuBuilder menu = new ContextMenuBuilder(child.getContext());
+		child.createContextMenu(menu);
+		if (!menu.hasVisibleItems()) return false;
+		Window window = child.getAttachedWindow();
+		Window.Callback callback = window == null ? null : window.getCallback();
+		MenuPopupHelper popup = new MenuPopupHelper(child.getContext(), menu, child);
+		if (callback != null) {
+			menu.setCallback(new MenuBuilder.Callback() {
+				@Override public boolean onMenuItemSelected(MenuBuilder source, MenuItem item) {
+					return callback.onMenuItemSelected(Window.FEATURE_CONTEXT_MENU, item);
+				}
+				@Override public void onMenuModeChange(MenuBuilder source) {
+					if (!source.hasVisibleItems()) popup.dismiss();
+				}
+			});
+			popup.setOnDismissListener(() -> callback.onPanelClosed(Window.FEATURE_CONTEXT_MENU, menu));
+		}
+		if (Float.isNaN(x) || Float.isNaN(y)) return popup.tryShow();
+		return popup.tryShow(Math.round(x), Math.round(y) - child.getHeight());
+	}
+
 	public android.view.Display getDefaultDisplay() {
-		return new android.view.Display();
+		return Display.DEFAULT;
 	}
 
 	/* the window has the size of the display (see Display) and, as a desktop window, no system
@@ -155,10 +237,10 @@ public class WindowManagerImpl implements WindowManager, ViewManager {
 
 	@Override
 	public void addView(View view, android.view.ViewGroup.LayoutParams params) {
-		Slog.v(TAG, "addView(" + view + ", " + params + ") called");
+		WindowManager.LayoutParams windowParams = (WindowManager.LayoutParams)params;
 		view.setLayoutParams(params);
-		WindowViewParent windowParent = new WindowViewParent();
-		windowParent.root = view;
+		WindowViewParent windowParent = new WindowViewParent(view, WindowViewParent.findHost(view, windowParams));
+		if (view.hasTransientState()) windowParent.childHasTransientStateChanged(view, true);
 		view.parent = windowParent;
 		view.dispatchAttachedToWindow();
 		android.atl.ATLViewDump.addRoot(view); // debugging aid (atl-doctor)
@@ -167,7 +249,6 @@ public class WindowManagerImpl implements WindowManager, ViewManager {
 		view.getWindowVisibleDisplayFrame(displayFrame);
 		view.internalSetDefaultMeasureSpec(Window.rootMeasureSpec(displayFrame.width(), params.width),
 		                                   Window.rootMeasureSpec(displayFrame.height(), params.height));
-		WindowManager.LayoutParams windowParams = (WindowManager.LayoutParams)params;
 		/* as on AOSP, a focusable window that is not FLAG_NOT_TOUCH_MODAL takes all touches, also
 		 * those outside of it (Compose's popups dismiss themselves on these) */
 		boolean touchModal = (windowParams.flags & (WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL)) == 0;
@@ -191,25 +272,11 @@ public class WindowManagerImpl implements WindowManager, ViewManager {
 
 	@Override
 	public void updateViewLayout(View view, android.view.ViewGroup.LayoutParams params) {
-		Slog.v(TAG, "updateViewLayout(" + view + ", " + params + ") called");
 		view.setLayoutParams(params);
 		/* as on AOSP (ViewRootImpl.setLayoutParams() -> scheduleTraversals()), the window is measured
 		 * and placed later, not within this call: Compose's popups call it from their own layout pass,
 		 * which a measure here re-enters ("performMeasureAndLayout called during measure layout") */
-		if (!(view.parent instanceof WindowViewParent))
-			return;
-		WindowViewParent parent = (WindowViewParent)view.parent;
-		if (parent.traversalScheduled)
-			return;
-		parent.traversalScheduled = true;
-		new Handler(Looper.getMainLooper()).post(new Runnable() {
-			@Override
-			public void run() {
-				parent.traversalScheduled = false;
-				if (view.parent == parent) // not removed meanwhile
-					performUpdateViewLayout(view);
-			}
-		});
+		if (view.parent instanceof WindowViewParent) view.parent.requestLayout();
 	}
 
 	private static void performUpdateViewLayout(View view) {
@@ -225,6 +292,7 @@ public class WindowManagerImpl implements WindowManager, ViewManager {
 	public void removeView(View view) {
 		android.atl.ATLViewDump.removeRoot(view); // debugging aid (atl-doctor)
 		WindowManagerGlobal.getInstance().viewRemoved(view);
+		if (view.parent instanceof WindowViewParent) ((WindowViewParent)view.parent).detach();
 		view.dispatchDetachedFromWindow();
 		native_removeView(view.gtkWidget());
 		view.parent = null;

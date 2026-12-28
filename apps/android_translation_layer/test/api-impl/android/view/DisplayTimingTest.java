@@ -99,4 +99,53 @@ public class DisplayTimingTest extends TestCase {
 			manager.unregisterDisplayListener(listener);
 		}
 	}
+
+	public void testModeReuseAndUnavailableHdr() {
+		assertSame(display.getMode(), new Display().getMode());
+		assertFalse(display.isHdr());
+		assertNull(display.getHdrCapabilities());
+		assertFalse(display.isHdrSdrRatioAvailable());
+		assertEquals(1f, display.getHighestHdrSdrRatio(), 0f);
+		assertNull(display.getPreferredWideGamutColorSpace());
+		assertFalse(display.hasArrSupport());
+		assertFalse(display.isMinimalPostProcessingSupported());
+		int width = Display.window_width;
+		try {
+			Display.window_width = 0;
+			assertFalse(display.isValid());
+			assertEquals(Display.STATE_UNKNOWN, display.getState());
+		} finally {
+			Display.window_width = width;
+		}
+	}
+
+	public void testOutputMetadataAndHdrListeners() {
+		int[] types = {3, 2};
+		Display.HdrCapabilities hdr = new Display.HdrCapabilities(types, 1000, 500, .5f);
+		assertEquals(3, types[0]);
+		types[0] = 0;
+		Display.Output output = new Display.Output(2, null, null, hdr, null, 1234L, true, false);
+		Display panel = new Display(output);
+		assertEquals(2, panel.getDisplayId());
+		assertEquals(1234L, panel.getAppVsyncOffsetNanos());
+		assertTrue(panel.isHdr());
+		assertEquals(3, panel.getMode().getSupportedHdrTypes()[1]);
+		assertTrue(panel.hasArrSupport());
+		output.updateHdrRatio(2f, 5f);
+		ArrayList<Runnable> tasks = new ArrayList<>();
+		ArrayList<Float> seen = new ArrayList<>();
+		java.util.function.Consumer<Display> listener = d -> seen.add(d.getHdrSdrRatio());
+		panel.registerHdrSdrRatioChangedListener(tasks::add, listener);
+		panel.registerHdrSdrRatioChangedListener(tasks::add, listener);
+		output.updateHdrRatio(2f, 5f);
+		output.updateHdrRatio(3f, 5f);
+		assertEquals(1, tasks.size());
+		tasks.remove(0).run();
+		assertEquals(3f, seen.get(0), 0f);
+		assertEquals(5f, panel.getHighestHdrSdrRatio(), 0f);
+		output.updateHdrRatio(4f, 5f);
+		panel.unregisterHdrSdrRatioChangedListener(listener);
+		tasks.remove(0).run();
+		assertEquals(1, seen.size());
+	}
 }

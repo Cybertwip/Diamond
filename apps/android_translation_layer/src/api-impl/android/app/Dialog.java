@@ -45,6 +45,10 @@ public class Dialog implements Window.Callback, DialogInterface, KeyEvent.Callba
 
 	private Context context;
 	private Window window;
+	private ActionBar actionBar;
+	private ActionMode actionMode;
+	private int startingType = ActionMode.TYPE_PRIMARY;
+	private SearchEvent searchEvent;
 	private OnKeyListener onKeyListener;
 	private boolean cancelable = true;
 	private boolean created;
@@ -315,6 +319,10 @@ public class Dialog implements Window.Callback, DialogInterface, KeyEvent.Callba
 				mCanceled = false;
 				if (!created)
 					dispatchOnCreate(null);
+				if (actionBar == null && window.hasFeature(Window.FEATURE_ACTION_BAR)
+				    && window.getDecorView().findViewById(com.android.internal.R.id.action_bar) != null) {
+					actionBar = new com.android.internal.app.WindowDecorActionBar(Dialog.this);
+				}
 				if (!started) {
 					onStart();
 					started = true;
@@ -524,13 +532,17 @@ public class Dialog implements Window.Callback, DialogInterface, KeyEvent.Callba
 	}
 
 	/* AOSP's Dialog.dismissDialog(): a dialog that is not shown (any more) is not dismissed again.
-	 * The window is removed by animateWindow(false), which waits for the exit animation;
-	 * AOSP's mActionMode and mWindow.closeAllPanels() have no counterpart in ATL's dialogs. */
+	 * The window is removed by animateWindow(false), which waits for the exit animation. */
 	void dismissDialog() {
 		if (!shown)
 			return;
 		shown = false;
 		showPending = false;
+		if (actionMode != null) {
+			ActionMode active = actionMode;
+			actionMode = null;
+			active.finish();
+		}
 		animateWindow(false);
 		if (started) {
 			started = false;
@@ -699,10 +711,15 @@ public class Dialog implements Window.Callback, DialogInterface, KeyEvent.Callba
 	}
 
 	@Override
-	public void onPanelClosed(int featureId, Menu menu) {}
+	public void onPanelClosed(int featureId, Menu menu) {
+		if (featureId == Window.FEATURE_ACTION_BAR && actionBar != null)
+			actionBar.dispatchMenuVisibilityChanged(false);
+	}
 
 	@Override
 	public boolean onMenuOpened(int featureId, Menu menu) {
+		if (featureId == Window.FEATURE_ACTION_BAR && actionBar != null)
+			actionBar.dispatchMenuVisibilityChanged(true);
 		return true;
 	}
 
@@ -776,7 +793,7 @@ public class Dialog implements Window.Callback, DialogInterface, KeyEvent.Callba
 
 	@Override
 	public boolean dispatchKeyShortcutEvent(KeyEvent event) {
-		return false;
+		return window.superDispatchKeyShortcutEvent(event) || onKeyShortcut(event.getKeyCode(), event);
 	}
 
 	/* AOSP Dialog.dispatchTouchEvent(), dispatchTrackballEvent(), dispatchGenericMotionEvent(): the decor view
@@ -823,12 +840,19 @@ public class Dialog implements Window.Callback, DialogInterface, KeyEvent.Callba
 
 	@Override
 	public boolean onSearchRequested() {
-		return false;
+		Activity owner = getOwnerActivity();
+		if (owner == null) return false;
+		SearchManager manager = (SearchManager)context.getSystemService(Context.SEARCH_SERVICE);
+		if (manager == null || manager.getSearchableInfo(owner.getComponentName()) == null) return false;
+		owner.startSearch(null, false, null, false);
+		dismiss();
+		return true;
 	}
 
 	/* AOSP Dialog.onSearchRequested(SearchEvent) */
 	@Override
 	public boolean onSearchRequested(SearchEvent searchEvent) {
+		this.searchEvent = searchEvent;
 		return onSearchRequested();
 	}
 
@@ -845,19 +869,23 @@ public class Dialog implements Window.Callback, DialogInterface, KeyEvent.Callba
 
 	@Override
 	public ActionMode onWindowStartingActionMode(ActionMode.Callback callback) {
-		return null;
+		return startingType == ActionMode.TYPE_PRIMARY && actionBar != null
+		    ? actionBar.startActionMode(callback) : null;
 	}
 
 	@Override
 	public ActionMode onWindowStartingActionMode(ActionMode.Callback callback, int type) {
-		return null;
+		int previous = startingType;
+		startingType = type;
+		try { return onWindowStartingActionMode(callback); }
+		finally { startingType = previous; }
 	}
 
 	@Override
-	public void onActionModeStarted(ActionMode mode) {}
+	public void onActionModeStarted(ActionMode mode) { actionMode = mode; }
 
 	@Override
-	public void onActionModeFinished(ActionMode mode) {}
+	public void onActionModeFinished(ActionMode mode) { if (actionMode == mode) actionMode = null; }
 
 	public void create() {
 		if (!created) {
@@ -879,9 +907,9 @@ public class Dialog implements Window.Callback, DialogInterface, KeyEvent.Callba
 		System.out.println("- onCreate - Dialog!");
 	}
 
-	protected void onStart() {}
+	protected void onStart() { if (actionBar != null) actionBar.setShowHideAnimationEnabled(true); }
 
-	protected void onStop() {}
+	protected void onStop() { if (actionBar != null) actionBar.setShowHideAnimationEnabled(false); }
 
 	private static final String DIALOG_SHOWING_TAG = "android:dialogShowing";
 
@@ -968,9 +996,6 @@ public class Dialog implements Window.Callback, DialogInterface, KeyEvent.Callba
 		return false;
 	}
 
-	/* AOSP Dialog members: the window of ATL has no options panel/action bar of its own, so the dialog has none
-	 * (mActionBar, mSearchEvent stay null); the volume control stream is the one PhoneWindow keeps */
-
 	public void openOptionsMenu() {
 		if (getWindow().hasFeature(Window.FEATURE_OPTIONS_PANEL)) {
 			getWindow().openPanel(Window.FEATURE_OPTIONS_PANEL, null);
@@ -1009,8 +1034,8 @@ public class Dialog implements Window.Callback, DialogInterface, KeyEvent.Callba
 		getWindow().setFeatureDrawableAlpha(featureId, alpha);
 	}
 
-	public android.app.ActionBar getActionBar() { return null; }
-	public final android.view.SearchEvent getSearchEvent() { return null; }
+	public android.app.ActionBar getActionBar() { return actionBar; }
+	public final android.view.SearchEvent getSearchEvent() { return searchEvent; }
 	public final int getVolumeControlStream() { return getWindow().getVolumeControlStream(); }
 	public final void setVolumeControlStream(int streamType) { getWindow().setVolumeControlStream(streamType); }
 	public void onContextMenuClosed(android.view.Menu menu) {}
