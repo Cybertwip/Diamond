@@ -91,21 +91,30 @@ char *bionic_getenv(const char *name) {
 	return getenv(name);
 }
 
-/* __gnu_strerror_r emulates glibc's strerror_r.
- * to make sure we get that, we define _GNU_SOURCE.
- * musl doesn't have any way to get the glibc behavior. */
-
-#ifndef _GNU_SOURCE
-#define _GNU_SOURCE
+/* Bionic exports two distinct ABIs. Its plain strerror_r is the POSIX
+ * function. Returning glibc's GNU string pointer here makes Android
+ * libc++ treat a successful lookup as an unexpected error and abort. */
+#ifdef __GLIBC__
+extern int __xpg_strerror_r(int, char *, size_t);
 #endif
+
+int bionic_strerror_r(int error_number, char *buf, size_t buf_len)
+{
+	int saved_errno = errno;
+#ifdef __GLIBC__
+	int result = __xpg_strerror_r(error_number, buf, buf_len);
+#else
+	int result = strerror_r(error_number, buf, buf_len);
+#endif
+	errno = saved_errno;
+	return result;
+}
 
 char* bionic___gnu_strerror_r(int error_number, char* buf, size_t buf_len) {
 #ifdef __GLIBC__
 	return strerror_r(error_number, buf, buf_len);
 #else // musl, or something else POSIX compliant
-	int saved_errno = errno;
-	strerror_r(error_number, buf, buf_len);
-	errno = saved_errno;
+	bionic_strerror_r(error_number, buf, buf_len);
 	return buf;
 #endif
 }

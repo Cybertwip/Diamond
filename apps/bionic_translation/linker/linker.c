@@ -65,7 +65,7 @@
 /* eglGetProcAddress to import funny extensions that Android exports but Mesa sometimes doesn't */
 #include <EGL/egl.h>
 
-/* sigsetjmp may or may not be a macro; we can't wrap it, so we need to substitute it for the system version when linking */
+/* Fallback for architectures that use the host jump buffer layout. */
 #include <setjmp.h>
 
 /* special private C library header - see Android.mk */
@@ -2028,7 +2028,8 @@ static int apkenv_reloc_library(soinfo *si, REL_TYPE *rel, size_t count)
 				if ((sym_addr = (uintptr_t)eglGetProcAddress(sym_name)))
 					LINKER_DEBUG_PRINTF("%s hooked symbol %s to %016lx\n", si->name, sym_name, sym_addr);
 			} else if (!strcmp(sym_name, "sigsetjmp")) {
-				// we can't wrap this, so we need to substitute it for the correct function here
+				// ARMhf resolves bionic_sigsetjmp above. On other targets
+				// the host may expose sigsetjmp only as a macro.
 				// __sigsetjmp is the glibc version, but the musl version is just sigsetjmp so it should be resolved properly by dslsym
 				// and not get here
 #ifdef __GLIBC__

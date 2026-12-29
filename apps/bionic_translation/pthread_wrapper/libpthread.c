@@ -315,11 +315,24 @@ int bionic_sem_trywait(bionic_sem_t *sem)
 	return sem_trywait(sem->glibc);
 }
 
-int bionic_sem_timedwait(bionic_sem_t *sem, const struct timespec *abs_timeout)
+/* Bionic timespec is always two native words. A 32-bit time64 host
+ * would otherwise read the next two words as part of the deadline. */
+struct guest_timespec {
+	long tv_sec;
+	long tv_nsec;
+};
+
+static struct timespec host_time(const struct guest_timespec *ts)
+{
+	return (struct timespec){ .tv_sec = ts->tv_sec, .tv_nsec = ts->tv_nsec };
+}
+
+int bionic_sem_timedwait(bionic_sem_t *sem, const struct guest_timespec *abs_timeout)
 {
 	assert(sem && abs_timeout);
 	INIT_IF_NOT_MAPPED(sem, default_sem_init);
-	return sem_timedwait(sem->glibc, abs_timeout);
+	struct timespec deadline = host_time(abs_timeout);
+	return sem_timedwait(sem->glibc, &deadline);
 }
 
 /* ---------------------------------------------------------------------------------------------- *
@@ -838,7 +851,7 @@ bionic_pthread_cond_wait(bionic_cond_t *cond, bionic_mutex_t *mutex) {
 	return pthread_cond_wait(cond->glibc, mutex->glibc);
 }
 
-int bionic_pthread_cond_clockwait(bionic_cond_t *cond, bionic_mutex_t *mutex, clockid_t clock_id, const struct timespec *abs_timeout) {
+static int cond_clockwait(bionic_cond_t *cond, bionic_mutex_t *mutex, clockid_t clock_id, const struct timespec *abs_timeout) {
 	assert(cond && mutex);
 	INIT_IF_NOT_MAPPED(cond, default_pthread_cond_init);
 	INIT_IF_NOT_MAPPED(mutex, default_pthread_mutex_init);
@@ -858,43 +871,46 @@ int bionic_pthread_cond_clockwait(bionic_cond_t *cond, bionic_mutex_t *mutex, cl
 #endif
 }
 
-int bionic_pthread_cond_timedwait(bionic_cond_t *cond, bionic_mutex_t *mutex, const struct timespec *abs_timeout)
+int bionic_pthread_cond_clockwait(bionic_cond_t *cond, bionic_mutex_t *mutex, clockid_t clock_id, const struct guest_timespec *abs_timeout)
+{
+	struct timespec deadline = host_time(abs_timeout);
+	return cond_clockwait(cond, mutex, clock_id, &deadline);
+}
+
+int bionic_pthread_cond_timedwait(bionic_cond_t *cond, bionic_mutex_t *mutex, const struct guest_timespec *abs_timeout)
 {
 	assert(cond && mutex);
 	INIT_IF_NOT_MAPPED(cond, default_pthread_cond_init);
 	INIT_IF_NOT_MAPPED(mutex, default_pthread_mutex_init);
-	return pthread_cond_timedwait(cond->glibc, mutex->glibc, abs_timeout);
+	struct timespec deadline = host_time(abs_timeout);
+	return pthread_cond_timedwait(cond->glibc, mutex->glibc, &deadline);
 }
 
-int bionic_pthread_cond_timedwait_relative_np(bionic_cond_t *cond, bionic_mutex_t *mutex, const struct timespec *reltime)
+int bionic_pthread_cond_timedwait_relative_np(bionic_cond_t *cond, bionic_mutex_t *mutex, const struct guest_timespec *reltime)
 {
 	assert(cond && mutex && reltime);
-	struct timespec tv;
-	clock_gettime(CLOCK_REALTIME, &tv);
-	tv.tv_sec += reltime->tv_sec;
-	tv.tv_nsec += reltime->tv_nsec;
-	if (tv.tv_nsec >= 1000000000) {
-		++tv.tv_sec;
-		tv.tv_nsec -= 1000000000;
-	}
-	return bionic_pthread_cond_timedwait(cond, mutex, &tv);
-}
-
-int bionic_pthread_cond_timedwait_monotonic_np(bionic_cond_t *cond, bionic_mutex_t *mutex, const struct timespec *abstime)
-{
-	assert(cond && mutex && abstime);
+	if (reltime->tv_nsec < 0 || reltime->tv_nsec >= 1000000000)
+		return EINVAL;
 	struct timespec tv;
 	clock_gettime(CLOCK_MONOTONIC, &tv);
-	tv.tv_sec += abstime->tv_sec;
-	tv.tv_nsec += abstime->tv_nsec;
+	if (__builtin_add_overflow(tv.tv_sec, reltime->tv_sec, &tv.tv_sec))
+		return EOVERFLOW;
+	tv.tv_nsec += reltime->tv_nsec;
 	if (tv.tv_nsec >= 1000000000) {
-		++tv.tv_sec;
+		if (__builtin_add_overflow(tv.tv_sec, 1, &tv.tv_sec))
+			return EOVERFLOW;
 		tv.tv_nsec -= 1000000000;
 	}
-	return bionic_pthread_cond_timedwait(cond, mutex, &tv);
+	return cond_clockwait(cond, mutex, CLOCK_MONOTONIC, &tv);
 }
 
-int bionic_pthread_cond_timedwait_monotonic(bionic_cond_t *cond, bionic_mutex_t *mutex, const struct timespec *abstime)
+int bionic_pthread_cond_timedwait_monotonic_np(bionic_cond_t *cond, bionic_mutex_t *mutex, const struct guest_timespec *abstime)
+{
+	/* Both monotonic entry points take an absolute deadline. */
+	return bionic_pthread_cond_clockwait(cond, mutex, CLOCK_MONOTONIC, abstime);
+}
+
+int bionic_pthread_cond_timedwait_monotonic(bionic_cond_t *cond, bionic_mutex_t *mutex, const struct guest_timespec *abstime)
 {
 	return bionic_pthread_cond_timedwait_monotonic_np(cond, mutex, abstime);
 }

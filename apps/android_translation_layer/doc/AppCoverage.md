@@ -117,9 +117,10 @@ The contract and assertions still need human review when behavior changes.
 
 ### Runtime checks
 
-The 3,421-candidate contract run covered 158 named tests in 60 classes
-and three additional checks for locale handling, address links and key
-storage on a disposable ARMhf guest. The seven host report tests also
+The 3,421-candidate contract run passed **163 tests** on a disposable
+ARMhf guest. The catalog names 158 tests in 60 classes. Five additional
+checks cover locale handling, address links, key storage, a missing
+package icon and WebP icon layers. The seven host report tests also
 passed. The broad regression suite at the 3,489-candidate checkpoint passed **652 tests across 134 classes**
 under emulated ARMhf ART in the isolated Linux VM. The harness combined
 the framework DEX with a test runtime, selected rebuilt JNI objects,
@@ -165,11 +166,54 @@ game on the J36 after installing the rebuilt Android runtime.
 A subsequent offline ARM replay of Angry Birds Classic 8.0.3 exposed
 two more ABI mismatches. The 32-bit NDK reads a stream's file descriptor
 at offset 14. Passing a native glibc stream produced a bad descriptor
-during the registry sync. The graphics thread then faulted inside `modf`
+while syncing the registry. The graphics thread then faulted inside `modf`
 because Android and Linux ARMhf pass the output pointer in different
 registers. With both changes, the game wrote its registry, reported a
-render and proceeded through asset loading. Interactive play and network
+render and proceeded through asset loading.
+
+An EGL swap could still leave the GTK widget blank. GTK without GL
+returned no context and the old code exhausted its three buffers. With
+GLX the graphics driver could fault while importing an EGL image. Each
+idle callback now receives the buffer for its specific frame. The renderer
+keeps the first frame of each buffer until GTK establishes whether it
+can share the image. A widget without a compatible EGL display receives
+a memory texture. The offline ARM replay advanced from the Rovio splash
+screen to the game's loading screen. Interactive play and network
 downloads still need a device check.
+
+`test/native/EglPresentationTest.c` runs under X11 with a detached
+SurfaceView. It queues two differently colored frames per GTK dispatch
+for eight cycles, checks the resulting pixels, and verifies cleanup.
+
+The ARMhf `arm_libc` test in `bionic_translation` calls the compatibility
+libraries with Android prototypes. It checks file offsets and metadata,
+the descriptor read by older NDK code, floating-point calling conventions,
+signal masks and actions, jump buffers, timed waits and both versions of
+`strerror_r`. Run it with
+`meson test -C "$BIONIC_BUILD" arm_libc` on an ARMhf glibc worker.
+The host can use 64-bit file offsets and time even though the Android
+interfaces take 32-bit offsets and two-word deadlines.
+
+In a fresh offline launch of WhatsApp 2.25.20.13, glibc wrote outside
+the guest's signal set during Breakpad initialization. A second abort
+occurred when saving the ANR detector's jump buffer. The ARM wrappers
+keep both objects within the guest allocation. Both detectors and
+`libwhatsapp.so` loaded in a replay. A subsequent abort in
+`UtilityContext` traced to Android libc++ interpreting the GNU
+`strerror_r` string pointer as a POSIX error code. The bridge now
+exports the POSIX and GNU entry points separately. With these changes
+and the corrected thread deadlines, the launch reached
+`com.whatsapp.registration.EULA.onResume` and gained focus. The captured
+frame showed the welcome screen and language picker. The Amharic name
+had missing glyphs in the guest. No network, sign-in or acceptance of
+terms was involved.
+
+The bundled Aurora Store reached `onResume`, gained focus and displayed
+its welcome screen with the rebuilt framework and GLX in an offline
+ARM guest. The device's
+on-launch failure was not reproduced in that environment. Keep the
+installed profile and collect a fresh `diamond-debug media` log after a
+failing launch on the J36.
 
 The build places uncompressed, four-byte-aligned DEX entries before bulk
 resources in the runtime JARs. This adds about 14 MiB to the uncompressed

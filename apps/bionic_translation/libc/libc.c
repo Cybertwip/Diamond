@@ -110,10 +110,8 @@ bionic___get_h_errno(void)
 	return &h_errno;
 }
 
-// this doesn't seem to be needed for 64bit glibc or musl
-// 32bit glibc seems to work without as well but it doesn't hurt
 #ifndef __LP64__
-typedef uint32_t bionic_time_t;
+typedef int32_t bionic_time_t;
 
 struct bionic_timespec {
 	bionic_time_t tv_sec;
@@ -139,39 +137,74 @@ struct bionic_stat {
 	unsigned long long st_ino;
 };
 
-int bionic_stat(const char *restrict path, struct bionic_stat *restrict buf)
-{
-	verbose("%s", path);
-	struct stat native_stat;
+/* Android ARM keeps 32-bit timestamps and 64-bit file sizes regardless of
+ * the host's _TIME_BITS and _FILE_OFFSET_BITS. A time64 stat result extends
+ * past the caller's 104 bytes. Translate all entry points, even fstat. */
+#if defined(__arm__)
+_Static_assert(sizeof(struct bionic_stat) == 104, "ARM stat size");
+_Static_assert(offsetof(struct bionic_stat, st_size) == 48, "ARM stat size offset");
+#endif
 
-	int ret = stat(path, &native_stat);
+static int copy_stat(struct bionic_stat *buf, const struct stat64 *host)
+{
+	if (!buf) {
+		errno = EFAULT;
+		return -1;
+	}
 	*buf = (struct bionic_stat) {
-		.st_dev = native_stat.st_dev,
-		.st_ino = native_stat.st_ino,
-		.st_mode = native_stat.st_mode,
-		.st_nlink = native_stat.st_nlink,
-		.st_uid = native_stat.st_uid,
-		.st_gid = native_stat.st_gid,
-		.st_rdev = native_stat.st_rdev,
-		.st_blksize = native_stat.st_blksize,
-		.st_blocks = native_stat.st_blocks,
-		.st_atim.tv_sec = (bionic_time_t)native_stat.st_atim.tv_sec,
-		.st_atim.tv_nsec = native_stat.st_atim.tv_nsec,
-		.st_mtim.tv_sec = (bionic_time_t)native_stat.st_mtim.tv_sec,
-		.st_mtim.tv_nsec = native_stat.st_mtim.tv_nsec,
-		.st_ctim.tv_sec = (bionic_time_t)native_stat.st_ctim.tv_sec,
-		.st_ctim.tv_nsec = native_stat.st_ctim.tv_nsec,
+		.st_dev = host->st_dev,
+		.__st_ino = (unsigned long)host->st_ino,
+		.st_ino = host->st_ino,
+		.st_mode = host->st_mode,
+		.st_nlink = host->st_nlink,
+		.st_uid = host->st_uid,
+		.st_gid = host->st_gid,
+		.st_rdev = host->st_rdev,
+		.st_size = host->st_size,
+		.st_blksize = host->st_blksize,
+		.st_blocks = host->st_blocks,
+		.st_atim = {(bionic_time_t)host->st_atim.tv_sec, host->st_atim.tv_nsec},
+		.st_mtim = {(bionic_time_t)host->st_mtim.tv_sec, host->st_mtim.tv_nsec},
+		.st_ctim = {(bionic_time_t)host->st_ctim.tv_sec, host->st_ctim.tv_nsec},
 	};
-	return ret;
+	return 0;
 }
+
+int bionic_stat(const char *path, struct bionic_stat *buf)
+{
+	struct stat64 st;
+	return stat64(path, &st) == 0 ? copy_stat(buf, &st) : -1;
+}
+
+int bionic_lstat(const char *path, struct bionic_stat *buf)
+{
+	struct stat64 st;
+	return lstat64(path, &st) == 0 ? copy_stat(buf, &st) : -1;
+}
+
+int bionic_fstat(int fd, struct bionic_stat *buf)
+{
+	struct stat64 st;
+	return fstat64(fd, &st) == 0 ? copy_stat(buf, &st) : -1;
+}
+
+int bionic_fstatat(int fd, const char *path, struct bionic_stat *buf, int flags)
+{
+	struct stat64 st;
+	return fstatat64(fd, path, &st, flags) == 0 ? copy_stat(buf, &st) : -1;
+}
+#ifdef __GLIBC__
+extern __typeof__(bionic_stat) bionic_stat64 __attribute__((alias("bionic_stat")));
+extern __typeof__(bionic_lstat) bionic_lstat64 __attribute__((alias("bionic_lstat")));
+extern __typeof__(bionic_fstat) bionic_fstat64 __attribute__((alias("bionic_fstat")));
+extern __typeof__(bionic_fstatat) bionic_fstatat64 __attribute__((alias("bionic_fstatat")));
+#endif
 #else
 int bionic_stat(const char *restrict path, struct stat *restrict buf)
 {
 	verbose("%s", path);
 	return stat(path, buf);
 }
-#endif
-
 int bionic_lstat(const char *restrict path, struct stat *restrict buf)
 {
 	verbose("%s", path);
@@ -189,6 +222,7 @@ int bionic_fstatat(int dirfd, const char *pathname, void *buf, int flags)
 	verbose("%d, %s", dirfd, pathname);
 	return fstatat(dirfd, pathname, buf, flags);
 }
+#endif
 
 static void
 glibc_dirent_to_bionic_dirent(const struct dirent *de, struct bionic_dirent *bde)
@@ -325,24 +359,44 @@ static bionic_sigset_t import_mask(const sigset_t *host)
 	return guest;
 }
 
+/* ART must keep its claimed signals unblocked as well as keep its handlers
+ * installed. Resolve the two entry points together before a guest handler
+ * can start using sigprocmask. Standalone native programs have no ART. */
+static pthread_once_t signal_chain_once = PTHREAD_ONCE_INIT;
+static int (*chained_sigaction)(int, const struct sigaction *, struct sigaction *);
+static int (*chained_sigprocmask)(int, const sigset_t *, sigset_t *);
+
+static void init_signal_chain(void)
+{
+	chained_sigaction = dlsym(RTLD_DEFAULT, "sigchain_sigaction");
+	if (!chained_sigaction)
+		chained_sigaction = sigaction;
+	chained_sigprocmask = dlsym(RTLD_DEFAULT, "sigchain_sigprocmask");
+	if (!chained_sigprocmask)
+		chained_sigprocmask = sigprocmask;
+}
+
 int bionic_pthread_sigmask(int how, const bionic_sigset_t *set, bionic_sigset_t *old)
 {
-	sigset_t mask, previous;
+	int saved_errno = errno;
+	sigset_t mask = {0}, previous;
 	if (set)
 		export_mask(&mask, *set);
-	int ret = pthread_sigmask(how, set ? &mask : NULL, old ? &previous : NULL);
+	pthread_once(&signal_chain_once, init_signal_chain);
+	int ret = chained_sigprocmask(how, set ? &mask : NULL, old ? &previous : NULL);
 	if (!ret && old)
 		*old = import_mask(&previous);
-	return ret;
+	int error = ret ? errno : 0;
+	errno = saved_errno;
+	return error;
 }
 
 int bionic_sigprocmask(int how, const bionic_sigset_t *set, bionic_sigset_t *old)
 {
-	int ret = bionic_pthread_sigmask(how, set, old);
-	if (!ret)
-		return 0;
-	errno = ret;
-	return -1;
+	int error = bionic_pthread_sigmask(how, set, old);
+	if (error)
+		errno = error;
+	return error ? -1 : 0;
 }
 
 int bionic_sigpending(bionic_sigset_t *set)
@@ -362,8 +416,6 @@ int bionic_sigpending(bionic_sigset_t *set)
  * stack overflow checks of compiled code) in front of the app's for the signals ART claims. Called straight, glibc's
  * sigaction() lets e.g. Gecko's crash reporter take SIGSEGV from ART, so every NullPointerException raised by an
  * implicit null check becomes a crash. Without ART in the process (no sigchain_sigaction), glibc's sigaction(). */
-static int (*chained_sigaction)(int, const struct sigaction *, struct sigaction *);
-
 int bionic_sigaction(int sig, const struct bionic_sigaction *restrict act, struct bionic_sigaction *restrict oact)
 {
 	verbose("%d, %p, %p", sig, (void *)act, (void *)oact);
@@ -381,11 +433,7 @@ int bionic_sigaction(int sig, const struct bionic_sigaction *restrict act, struc
 		export_mask(&gact.sa_mask, act->sa_mask);
 	}
 
-	if (!chained_sigaction) {
-		chained_sigaction = dlsym(RTLD_DEFAULT, "sigchain_sigaction");
-		if (!chained_sigaction)
-			chained_sigaction = sigaction;
-	}
+	pthread_once(&signal_chain_once, init_signal_chain);
 	const int ret = chained_sigaction(sig, (act ? &gact : NULL), (oact ? &goact : NULL));
 
 	if (!ret && oact) {
@@ -492,12 +540,19 @@ bionic___libc_init(void *raw_args, void (*onexit)(void), int (*slingshot)(int, c
 }
 
 #ifndef __LP64__
+BIONIC_PCS double bionic_difftime(bionic_time_t end, bionic_time_t start)
+{
+	return difftime(end, start);
+}
+
 int bionic_clock_gettime(clockid_t clockid, struct bionic_timespec *bionic_tp)
 {
 	struct timespec tp;
 	int ret = clock_gettime(clockid, &tp);
-	bionic_tp->tv_sec = (bionic_time_t)tp.tv_sec;
-	bionic_tp->tv_nsec = tp.tv_nsec;
+	if (!ret) {
+		bionic_tp->tv_sec = (bionic_time_t)tp.tv_sec;
+		bionic_tp->tv_nsec = tp.tv_nsec;
+	}
 	return ret;
 }
 #endif

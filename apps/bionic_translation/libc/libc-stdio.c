@@ -51,6 +51,7 @@ int bionic_putc(int ch, FILE *f)
 #if BIONIC_ARM_STDIO
 #include <errno.h>
 #include <limits.h>
+#include <stdint.h>
 #include <stdlib.h>
 
 static void init_stream(struct guest_stream *guest, FILE *host)
@@ -118,16 +119,24 @@ FILE *bionic_freopen64(const char *path, const char *mode, FILE *f)
 	return bionic_reopen_file(path, mode, f, 1);
 }
 
-off_t bionic_ftello(FILE *f) { return ftello(bionic_file_to_glibc_file(f)); }
+int32_t bionic_ftello(FILE *f)
+{
+	off64_t pos = ftello64(bionic_file_to_glibc_file(f));
+	if (pos > INT32_MAX) {
+		errno = EOVERFLOW;
+		return -1;
+	}
+	return (int32_t)pos;
+}
 off64_t bionic_ftello64(FILE *f) { return ftello64(bionic_file_to_glibc_file(f)); }
-int bionic_fseeko(FILE *f, off_t off, int whence) { return fseeko(bionic_file_to_glibc_file(f), off, whence); }
+int bionic_fseeko(FILE *f, int32_t off, int whence) { return fseeko64(bionic_file_to_glibc_file(f), off, whence); }
 int bionic_fseeko64(FILE *f, off64_t off, int whence) { return fseeko64(bionic_file_to_glibc_file(f), off, whence); }
 
 /* Unlike glibc's fpos_t, bionic's positions have no multibyte state. */
-int bionic_fgetpos(FILE *f, off_t *pos)
+int bionic_fgetpos(FILE *f, int32_t *pos)
 {
-	off_t offset = bionic_ftello(f);
-	if (offset == (off_t)-1)
+	int32_t offset = bionic_ftello(f);
+	if (offset == -1)
 		return -1;
 	*pos = offset;
 	return 0;
@@ -142,7 +151,7 @@ int bionic_fgetpos64(FILE *f, off64_t *pos)
 	return 0;
 }
 
-int bionic_fsetpos(FILE *f, const off_t *pos) { return bionic_fseeko(f, *pos, SEEK_SET); }
+int bionic_fsetpos(FILE *f, const int32_t *pos) { return bionic_fseeko(f, *pos, SEEK_SET); }
 int bionic_fsetpos64(FILE *f, const off64_t *pos) { return bionic_fseeko64(f, *pos, SEEK_SET); }
 
 int bionic_fscanf(FILE *f, const char *fmt, ...)

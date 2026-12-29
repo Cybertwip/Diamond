@@ -355,6 +355,8 @@ struct _ATLSurface {
 	struct atl_surface_buffer {
 		struct _ATLSurface *surface;
 		EGLImage egl_image;
+		EGLDisplay image_display;
+		GBytes *pixels;
 		GdkGLTextureBuilder *texture_builder;
 		uint32_t gl_texture;
 		uint32_t gl_framebuffer;
@@ -365,7 +367,6 @@ struct _ATLSurface {
 		size_t size;
 	} buffers[NUM_BUFFERS];
 	struct atl_surface_buffer *back_buffer;
-	struct atl_surface_buffer *front_buffer;
 	GAsyncQueue *vsync;
 	GAsyncQueue *unused_buffers;
 	gboolean destroyed;
@@ -389,6 +390,8 @@ struct _ATLSurface {
 	int next_slot;
 };
 G_DECLARE_FINAL_TYPE(ATLSurface, atl_surface, ATL, SURFACE, GObject);
+static gboolean delete_gtk_texture(gpointer data);
+
 static void atl_surface_dispose(GObject *object)
 {
 	ATLSurface *atl_surface = ATL_SURFACE(object);
@@ -416,18 +419,17 @@ static void atl_surface_dispose(GObject *object)
 			g_async_queue_unref(atl_surface->vsync);
 		return;
 	}
-	GdkGLContext *gtk_gl_context = gdk_surface_create_gl_context(gtk_native_get_surface(gtk_widget_get_native(GTK_WIDGET(atl_surface->surface_view_widget))), NULL);
-	gdk_gl_context_make_current(gtk_gl_context);
 	for (int i = 0; i < NUM_BUFFERS; i++) {
-		if (atl_surface->buffers[i].texture_builder) {
-			GLuint texture_id = gdk_gl_texture_builder_get_id(atl_surface->buffers[i].texture_builder);
-			glDeleteTextures(1, &texture_id);
-			g_object_unref(atl_surface->buffers[i].texture_builder);
-		}
+		if (atl_surface->buffers[i].texture_builder)
+			delete_gtk_texture(atl_surface->buffers[i].texture_builder);
 	}
-	g_async_queue_unref(atl_surface->unused_buffers);
-	g_async_queue_unref(atl_surface->vsync);
-	g_object_unref(atl_surface->surface_view_widget);
+	if (atl_surface->surface_view_widget->frame_callback_data == atl_surface->vsync) {
+		atl_surface->surface_view_widget->frame_callback = NULL;
+		atl_surface->surface_view_widget->frame_callback_data = NULL;
+	}
+	g_clear_pointer(&atl_surface->unused_buffers, g_async_queue_unref);
+	g_clear_pointer(&atl_surface->vsync, g_async_queue_unref);
+	g_clear_object(&atl_surface->surface_view_widget);
 }
 static void atl_surface_class_init(ATLSurfaceClass *class)
 {
@@ -598,13 +600,14 @@ EGLBoolean bionic_eglDestroySurface(EGLDisplay display, EGLSurface surface)
 		ret = eglDestroySurface(display, surface);
 	} else {
 		ATLSurface *atl_surface = surface;
-		atl_surface->destroyed = TRUE;
+		g_atomic_int_set(&atl_surface->destroyed, TRUE);
 		if (atl_surface->remote)
 			ANativeWindow_remoteSetHandler(atl_surface->remote, NULL, NULL);
 		for (int i = 0; i < NUM_BUFFERS; i++) {
-			if (atl_surface->buffers[i].egl_image)
-				eglDestroyImage(display, atl_surface->buffers[i].egl_image);
-			atl_surface->buffers[i].egl_image = 0;
+			/* An idle callback may already be importing this image. */
+			EGLImage image = g_atomic_pointer_exchange(&atl_surface->buffers[i].egl_image, NULL);
+			if (image)
+				eglDestroyImage(display, image);
 			if (atl_surface->buffers[i].gl_framebuffer)
 				glDeleteFramebuffers(1, &atl_surface->buffers[i].gl_framebuffer);
 			if (atl_surface->buffers[i].gl_texture)
@@ -703,37 +706,42 @@ static gpointer remote_pop(ATLSurface *atl_surface, GAsyncQueue *queue, int time
 
 static void fit_back_buffer(ATLSurface *atl_surface, struct ANativeWindow *native_window);
 
+static void read_pixels(struct atl_surface_buffer *buffer, void *pixels)
+{
+	/* the app's pack state must not change where the pixels go */
+	GLint pack_buffer = 0, row_length = 0, skip_rows = 0, skip_pixels = 0, alignment = 4;
+	const char *version = (const char *)glGetString(GL_VERSION);
+	gboolean es3 = version && strncmp(version, "OpenGL ES ", 10) == 0 && version[10] >= '3';
+	if (es3) {
+		glGetIntegerv(0x88ED /* GL_PIXEL_PACK_BUFFER_BINDING */, &pack_buffer);
+		glGetIntegerv(0x0D02 /* GL_PACK_ROW_LENGTH */, &row_length);
+		glGetIntegerv(0x0D03 /* GL_PACK_SKIP_ROWS */, &skip_rows);
+		glGetIntegerv(0x0D04 /* GL_PACK_SKIP_PIXELS */, &skip_pixels);
+		glBindBuffer(0x88EB /* GL_PIXEL_PACK_BUFFER */, 0);
+		glPixelStorei(0x0D02, 0);
+		glPixelStorei(0x0D03, 0);
+		glPixelStorei(0x0D04, 0);
+	}
+	glGetIntegerv(GL_PACK_ALIGNMENT, &alignment);
+	glPixelStorei(GL_PACK_ALIGNMENT, 4);
+	glBindFramebuffer(GL_FRAMEBUFFER, buffer->gl_framebuffer);
+	glReadPixels(0, 0, buffer->width, buffer->height, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+	glPixelStorei(GL_PACK_ALIGNMENT, alignment);
+	if (es3) {
+		glBindBuffer(0x88EB, pack_buffer);
+		glPixelStorei(0x0D02, row_length);
+		glPixelStorei(0x0D03, skip_rows);
+		glPixelStorei(0x0D04, skip_pixels);
+	}
+}
+
 /* eglSwapBuffers(): the back buffer goes to the other process (a memfd gets the frame copied in), like the frames
  * of a widget of this process paced by its frame callbacks */
 static EGLBoolean remote_swap_buffers(ATLSurface *atl_surface)
 {
 	struct atl_surface_buffer *buffer = atl_surface->back_buffer;
 	if (buffer && buffer->map) {
-		/* the app's pack state must not change where the pixels go */
-		GLint pack_buffer = 0, row_length = 0, skip_rows = 0, skip_pixels = 0, alignment = 4;
-		const char *version = (const char *)glGetString(GL_VERSION);
-		gboolean es3 = version && strncmp(version, "OpenGL ES ", 10) == 0 && version[10] >= '3';
-		if (es3) {
-			glGetIntegerv(0x88ED /* GL_PIXEL_PACK_BUFFER_BINDING */, &pack_buffer);
-			glGetIntegerv(0x0D02 /* GL_PACK_ROW_LENGTH */, &row_length);
-			glGetIntegerv(0x0D03 /* GL_PACK_SKIP_ROWS */, &skip_rows);
-			glGetIntegerv(0x0D04 /* GL_PACK_SKIP_PIXELS */, &skip_pixels);
-			glBindBuffer(0x88EB /* GL_PIXEL_PACK_BUFFER */, 0);
-			glPixelStorei(0x0D02, 0);
-			glPixelStorei(0x0D03, 0);
-			glPixelStorei(0x0D04, 0);
-		}
-		glGetIntegerv(GL_PACK_ALIGNMENT, &alignment);
-		glPixelStorei(GL_PACK_ALIGNMENT, 4);
-		glBindFramebuffer(GL_FRAMEBUFFER, buffer->gl_framebuffer);
-		glReadPixels(0, 0, buffer->width, buffer->height, GL_RGBA, GL_UNSIGNED_BYTE, buffer->map);
-		glPixelStorei(GL_PACK_ALIGNMENT, alignment);
-		if (es3) {
-			glBindBuffer(0x88EB, pack_buffer);
-			glPixelStorei(0x0D02, row_length);
-			glPixelStorei(0x0D03, skip_rows);
-			glPixelStorei(0x0D04, skip_pixels);
-		}
+		read_pixels(buffer, buffer->map);
 	} else if (buffer) {
 		glFinish(); // the dmabuf is read by the other process' GPU context: no fence crosses the processes here
 	}
@@ -757,7 +765,8 @@ static void make_buffer(ATLSurface *atl_surface, struct atl_surface_buffer *buff
 	glGenTextures(1, &buffer->gl_texture);
 	glBindTexture(GL_TEXTURE_2D, buffer->gl_texture);
 	glTexImage2D(GL_TEXTURE_2D, 0, atl_surface->framebuffer_format, atl_surface->width, atl_surface->height, 0, atl_surface->framebuffer_format, GL_UNSIGNED_BYTE, NULL);
-	buffer->egl_image = eglCreateImage(eglGetCurrentDisplay(), eglGetCurrentContext(), EGL_GL_TEXTURE_2D,
+	buffer->image_display = eglGetCurrentDisplay();
+	buffer->egl_image = eglCreateImage(buffer->image_display, eglGetCurrentContext(), EGL_GL_TEXTURE_2D,
 	                                   (EGLClientBuffer)(uintptr_t)buffer->gl_texture, NULL);
 	glGenFramebuffers(1, &buffer->gl_framebuffer);
 	glBindFramebuffer(GL_FRAMEBUFFER, buffer->gl_framebuffer);
@@ -987,39 +996,81 @@ static void frame_callback(SurfaceViewWidget *surface_view_widget)
 	g_async_queue_push(surface_view_widget->frame_callback_data, GINT_TO_POINTER(1));
 }
 
+/* GTK can be running without a GL context, or with a GLX context that
+ * cannot import the producer's EGL image. Probe once per buffer and size. */
+static GdkGLTextureBuilder *import_texture(struct atl_surface_buffer *buffer, EGLImage image)
+{
+	GtkNative *native = gtk_widget_get_native(GTK_WIDGET(buffer->surface->surface_view_widget));
+	GdkSurface *surface = native ? gtk_native_get_surface(native) : NULL;
+	if (!surface)
+		return NULL;
+	g_autoptr(GdkGLContext) context = gdk_surface_create_gl_context(surface, NULL);
+	if (!context)
+		return NULL;
+	gdk_gl_context_make_current(context);
+	if (gdk_gl_context_get_current() != context)
+		return NULL;
+	/* GLX can advertise the extension entry point even though no EGL
+	 * display is current. Passing the image to it can fault in Mesa. */
+	if (eglGetCurrentDisplay() != buffer->image_display) {
+		gdk_gl_context_clear_current();
+		return NULL;
+	}
+	PFNGLEGLIMAGETARGETTEXTURE2DOESPROC import_image =
+		(PFNGLEGLIMAGETARGETTEXTURE2DOESPROC)eglGetProcAddress("glEGLImageTargetTexture2DOES");
+	GdkGLTextureBuilder *builder = NULL;
+	if (import_image) {
+		GLuint texture_id = 0;
+		glGenTextures(1, &texture_id);
+		glBindTexture(GL_TEXTURE_2D, texture_id);
+		import_image(GL_TEXTURE_2D, image);
+		glBindTexture(GL_TEXTURE_2D, 0);
+		if (texture_id && glGetError() == GL_NO_ERROR) {
+			builder = gdk_gl_texture_builder_new();
+			gdk_gl_texture_builder_set_context(builder, context);
+			gdk_gl_texture_builder_set_id(builder, texture_id);
+			gdk_gl_texture_builder_set_format(builder, GDK_MEMORY_R8G8B8A8_PREMULTIPLIED);
+			gdk_gl_texture_builder_set_width(builder, buffer->width);
+			gdk_gl_texture_builder_set_height(builder, buffer->height);
+		} else {
+			glDeleteTextures(1, &texture_id);
+		}
+	}
+	gdk_gl_context_clear_current();
+	return builder;
+}
+
 static gboolean queue_texture(gpointer data)
 {
-	static PFNGLEGLIMAGETARGETTEXTURE2DOESPROC glEGLImageTargetTexture2DOES = NULL;
-	ATLSurface *atl_surface = data;
-	if (atl_surface->destroyed) {
+	/* Several swaps may be pending before GTK runs. Each callback owns one
+	 * specific buffer until GTK either copies it or releases its texture. */
+	struct atl_surface_buffer *buffer = data;
+	ATLSurface *atl_surface = buffer->surface;
+	if (g_atomic_int_get(&atl_surface->destroyed)) {
+		g_clear_pointer(&buffer->pixels, g_bytes_unref);
 		g_object_unref(atl_surface);
 		return G_SOURCE_REMOVE;
 	}
-	struct atl_surface_buffer *buffer = atl_surface->front_buffer;
-	if (!buffer->texture_builder) {
-		GLuint texture_id;
-		GdkGLContext *gtk_gl_context = gdk_surface_create_gl_context(gtk_native_get_surface(gtk_widget_get_native(GTK_WIDGET(atl_surface->surface_view_widget))), NULL);
-		gdk_gl_context_make_current(gtk_gl_context);
-		glGenTextures(1, &texture_id);
-		glBindTexture(GL_TEXTURE_2D, texture_id);
-		if (!glEGLImageTargetTexture2DOES)
-			glEGLImageTargetTexture2DOES = (PFNGLEGLIMAGETARGETTEXTURE2DOESPROC)eglGetProcAddress("glEGLImageTargetTexture2DOES");
-		glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, buffer->egl_image);
-		glBindTexture(GL_TEXTURE_2D, 0);
-		eglDestroyImage(eglGetCurrentDisplay(), buffer->egl_image);
-		buffer->egl_image = NULL;
-		buffer->texture_builder = gdk_gl_texture_builder_new();
-		gdk_gl_texture_builder_set_context(buffer->texture_builder, gtk_gl_context);
-		gdk_gl_texture_builder_set_id(buffer->texture_builder, texture_id);
-		gdk_gl_texture_builder_set_format(buffer->texture_builder, GDK_MEMORY_R8G8B8A8_PREMULTIPLIED);
-		gdk_gl_texture_builder_set_width(buffer->texture_builder, buffer->width);
-		gdk_gl_texture_builder_set_height(buffer->texture_builder, buffer->height);
-		gdk_gl_context_clear_current();
+	EGLImage image = g_atomic_pointer_exchange(&buffer->egl_image, NULL);
+	if (image) {
+		buffer->texture_builder = import_texture(buffer, image);
+		eglDestroyImage(buffer->image_display, image);
 	}
-	atl_surface->surface_view_widget->frame_callback_data = atl_surface->vsync;
-	atl_surface->surface_view_widget->frame_callback = frame_callback;
-	surface_view_widget_set_texture(atl_surface->surface_view_widget, gdk_gl_texture_builder_build(buffer->texture_builder, destroy_texture, buffer), TRUE);
-	// atl_surface reference will be dropped in destroy_texture
+	GdkTexture *texture = NULL;
+	if (buffer->texture_builder) {
+		texture = gdk_gl_texture_builder_build(buffer->texture_builder, destroy_texture, buffer);
+	} else if (buffer->pixels) {
+		texture = gdk_memory_texture_new(buffer->width, buffer->height, GDK_MEMORY_R8G8B8A8_PREMULTIPLIED,
+		                                 buffer->pixels, (gsize)buffer->width * 4);
+	}
+	g_clear_pointer(&buffer->pixels, g_bytes_unref);
+	if (texture) {
+		atl_surface->surface_view_widget->frame_callback_data = atl_surface->vsync;
+		atl_surface->surface_view_widget->frame_callback = frame_callback;
+		surface_view_widget_set_texture(atl_surface->surface_view_widget, texture, TRUE);
+	}
+	if (!buffer->texture_builder || !texture)
+		destroy_texture(buffer);
 	return G_SOURCE_REMOVE;
 }
 
@@ -1045,9 +1096,23 @@ EGLBoolean bionic_eglSwapBuffers(EGLDisplay display, EGLSurface surface)
 	glFlush();
 	if (atl_surface->back_buffer) {
 		g_async_queue_timeout_pop(atl_surface->vsync, 50000); // 50ms
-		atl_surface->front_buffer = atl_surface->back_buffer;
+		struct atl_surface_buffer *buffer = atl_surface->back_buffer;
+		/* Only the producer thread can read its framebuffer. Keep the first
+		 * frame while GTK probes import, then skip copies for shared textures. */
+		if (!buffer->texture_builder && buffer->width > 0 && buffer->height > 0) {
+			gsize size;
+			if (g_size_checked_mul(&size, (gsize)buffer->width, buffer->height) &&
+			    g_size_checked_mul(&size, size, 4)) {
+				guint8 *rgba = g_try_malloc0(size);
+				if (rgba) {
+					read_pixels(buffer, rgba);
+					buffer->pixels = g_bytes_new_take(rgba, size);
+				}
+			}
+		}
 		atl_surface->back_buffer = NULL;
-		g_idle_add_full(G_PRIORITY_HIGH_IDLE + 20, queue_texture, g_object_ref(atl_surface), NULL);
+		g_object_ref(atl_surface);
+		g_idle_add_full(G_PRIORITY_HIGH_IDLE + 20, queue_texture, buffer, NULL);
 	}
 	atl_surface->back_buffer = g_async_queue_timeout_pop(atl_surface->unused_buffers, 100000); // 100ms
 	fit_back_buffer(atl_surface, native_window);
