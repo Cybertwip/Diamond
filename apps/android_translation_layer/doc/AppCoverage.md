@@ -6,36 +6,36 @@ its class, name and JVM descriptor. IDs describe one build only.
 
 ## Coverage checkpoint
 
-The unchanged detector lists **3,489 candidates**, down 1,964 from the
-original inventory. Of the original signatures, 2,072 left the table and
-108 new ones entered it. Anonymous classes can change numbers between
+The unchanged detector lists **3,421 candidates**, down 2,032 from the
+original inventory. Of the original signatures, 2,141 left the table and
+109 new ones entered it. Anonymous classes can change numbers between
 compiles.
 
-**2,833 match Android 16** on signature, selected access flags and the
-checked bytecode instructions. **656 remain unresolved**, down from
-1,189 at the 4,014-candidate checkpoint. Of those 656, 424 have a
-reference implementation with different bytecode and 232 lack a stable
-match. All 3,489 candidates retain runtime instrumentation, including
-tested defaults on devices without the corresponding service or hardware.
-These counts cannot identify missing classes, partial implementations or
-every JNI gap.
+**2,835 match Android 16** on signature, selected access flags and the
+checked bytecode instructions. The other **586** include 371 different
+bodies and 215 methods without a stable reference match. Their expected
+behavior, platform limits and individual JUnit tests are recorded in
+[`contracts.tsv`](../tools/coverage/contracts.tsv). All 586 were exercised
+by their cited tests under ARM ART, leaving **0 unresolved signatures in
+this inventory** after review. The bytecode comparison alone still returns
+586. All 3,421 candidates retain runtime instrumentation.
 
-| Package prefix | Original | Current | Identical | Unresolved | Examples of behavior exercised |
-| --- | ---: | ---: | ---: | ---: | --- |
-| `android.media.` | 875 | 456 | 409 | 47 | Playback, audio routes, media session parcels and local PCM capture |
-| `android.app.` | 772 | 315 | 247 | 68 | Activity lifecycle, task records, child exits and backup size estimates |
-| `android.view.` | 580 | 371 | 329 | 42 | Keyboard maps, accessibility, surface buffers and frame callbacks |
-| `android.net.` | 399 | 236 | 163 | 73 | Connectivity, routing, network statistics and HTTP options |
-| `android.content.` | 272 | 133 | 105 | 28 | Intent routing, provider access, package resolution and parcels |
-| `android.telephony.` | 262 | 202 | 169 | 33 | Subscription queries with simulated modem and SIM properties |
-| `android.os.` | 222 | 95 | 63 | 32 | Binder dispatch, shared memory, storage and process state |
-| `android.widget.` | 195 | 146 | 119 | 27 | RemoteViews actions, collection services and widget state |
+| Package prefix | Original | Current | Identical | Verified by test | Unresolved |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `android.media.` | 875 | 456 | 409 | 47 | 0 |
+| `android.app.` | 772 | 310 | 248 | 62 | 0 |
+| `android.view.` | 580 | 363 | 331 | 32 | 0 |
+| `android.net.` | 399 | 234 | 163 | 71 | 0 |
+| `android.content.` | 272 | 127 | 105 | 22 | 0 |
+| `android.telephony.` | 262 | 202 | 169 | 33 | 0 |
+| `android.os.` | 222 | 95 | 63 | 32 | 0 |
+| `android.widget.` | 195 | 146 | 119 | 27 | 0 |
 
-The full list is in `comparison.tsv`. Networking has the largest
-remaining group. Optional hardware, cross-process service access and
-permissions need independent verification. For example, USB transfers
-need a service that supplies authorized host handles. Local accessibility
-queries do not give a process access to another app's views.
+The table includes expected callbacks, required exceptions, ATL-only
+interfaces and unavailable-service responses. A passing test of an absent
+USB service says nothing about transfers with a physical device. Missing
+classes, partial implementations, JNI gaps and application workflows need
+separate testing.
 
 ### Reproducing the inventory
 
@@ -70,9 +70,57 @@ and writes a separate `unresolved.tsv` with one entry per overload. A
 default callback or a required exception can legitimately remain in the
 raw count.
 
+### Reproducing the contract checks
+
+Build the test DEX separately from the shipping runtime. Use the same
+unmodified framework JAR as the comparison and the Android runtime
+build's `core-all_classes.jar`, `core-junit_classes.jar` and `dx.jar`.
+For the following commands, `ART_JARS` points to those three files.
+
+```sh
+python3 -B "$a/tools/coverage/test_inventory_report.py"
+python3 -B "$a/tools/coverage/build_contracts.py" "$ATL_BUILD/src/api-impl/hax.jar" \
+    "$ART_JARS/core-all_classes.jar" "$ART_JARS/core-junit_classes.jar" "$ART_JARS/dx.jar" "$c/tests"
+```
+
+Use a disposable guest and a private writable app data directory.
+Install `test_runner.jar` beside the instrumented `api-impl.jar` in the
+guest only. Copy `cases.txt` to `/tmp/cases.txt`. Launch an empty test
+APK with a valid manifest and no activities using the normal ATL
+environment, display, and native libraries. The example assumes
+`/tmp/diamond-coverage.apk`. The runner assigns a blocking main queue
+to its test thread for the lifetime of this process and exits on completion.
+
+```sh
+ATL_STUB_HITS=/tmp/contract-hits.tsv android-translation-layer /tmp/diamond-coverage.apk \
+    --instrument ContractRunner --sdk-int 36 -X -Datl.contract.tests=/tmp/cases.txt \
+    -X -Xnoimage-dex2oat -X -Xusejit:false > /tmp/contracts.log 2>&1
+```
+
+Copy the log to `$c/contracts.log` and the exact instrumented framework
+from the guest to `$c/api-impl.jar`. Then run the report on the host.
+
+```sh
+python3 -B "$a/tools/coverage/inventory_report.py" "$ATL_BUILD/stub-hits.tsv" \
+    "$c/current.tsv" "$reports/android-coverage-$(date +%Y%m%d-%H%M%S)" --baseline "$BASELINE" \
+    --contracts "$a/tools/coverage/contracts.tsv" --results "$c/contracts.log" --framework "$c/api-impl.jar"
+```
+
+The report checks the framework digest, the signature and detector label
+for each observed ID, and completion of every started test. Each reviewed
+signature needs a call during its named passing test. A missing call stays
+in `unresolved.tsv`. A failed or incomplete run, a stale catalog entry or
+a mismatched build stops verification. `verified.tsv` records the accepted
+contracts and `results.tsv` preserves the runner events. Counters are
+process-wide, so a hit can come from a callback on another thread.
+The contract and assertions still need human review when behavior changes.
+
 ### Runtime checks
 
-The 3,489-candidate checkpoint passed **652 tests across 134 classes**
+The 3,421-candidate contract run covered 158 named tests in 60 classes
+and three additional checks for locale handling, address links and key
+storage on a disposable ARMhf guest. The seven host report tests also
+passed. The broad regression suite at the 3,489-candidate checkpoint passed **652 tests across 134 classes**
 under emulated ARMhf ART in the isolated Linux VM. The harness combined
 the framework DEX with a test runtime, selected rebuilt JNI objects,
 a virtual display and a PCM test device. The suite covers the local
@@ -113,6 +161,15 @@ constructors, a Thumb function pointer, a data pointer and a destructor
 reproduced the crash with ordinary REL and Android packed relocations.
 Both formats and RELR passed with the updated loader. Verify the original
 game on the J36 after installing the rebuilt Android runtime.
+
+A subsequent offline ARM replay of Angry Birds Classic 8.0.3 exposed
+two more ABI mismatches. The 32-bit NDK reads a stream's file descriptor
+at offset 14. Passing a native glibc stream produced a bad descriptor
+during the registry sync. The graphics thread then faulted inside `modf`
+because Android and Linux ARMhf pass the output pointer in different
+registers. With both changes, the game wrote its registry, reported a
+render and proceeded through asset loading. Interactive play and network
+downloads still need a device check.
 
 The build places uncompressed, four-byte-aligned DEX entries before bulk
 resources in the runtime JARs. This adds about 14 MiB to the uncompressed
@@ -371,7 +428,7 @@ specific problem was fixed.
 Resume with matched on-device navigation, repository sync, sign-in, playback
 and display timing traces. Verify the JNI and Java code together on a rebuilt
 card. Cross-process sync, per-UID network accounting, other apps' playback
-state, missing services and the remaining methods still need contract checks.
+state and missing services still need integration checks.
 The runtime reports its Linux UID and does not isolate each APK under a
 separate Android UID. Full platform compatibility remains unverified.
 

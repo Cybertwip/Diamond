@@ -1,3 +1,4 @@
+#include "arm-pcs.h"
 #include <math.h>
 
 #define BIT(x) (1 << x)
@@ -24,23 +25,23 @@
 	typedef long double b_long_double;
 #endif
 
-int bionic_isnan(double val) {
+BIONIC_PCS int bionic_isnan(double val) {
 	return isnan(val);
 }
 
-int bionic___fpclassify(double d)
+BIONIC_PCS int bionic___fpclassify(double d)
 {
 	return bionic_fpclassify(d);
 }
-int bionic___fpclassifyf(float f)
+BIONIC_PCS int bionic___fpclassifyf(float f)
 {
 	return bionic_fpclassify(f);
 }
-int bionic___fpclassifyd(double d)
+BIONIC_PCS int bionic___fpclassifyd(double d)
 {
 	return bionic_fpclassify(d);
 }
-int bionic___fpclassifyl(b_long_double e)
+BIONIC_PCS int bionic___fpclassifyl(b_long_double e)
 {
 	return bionic_fpclassify(e);
 }
@@ -386,4 +387,62 @@ void bionic_sincosl(b_long_double x, b_long_double* sin, b_long_double* cos)
 	*cos = _cos;
 }
 
+#endif
+
+#if defined(__arm__) && defined(__ARM_PCS_VFP)
+#include <stdlib.h>
+
+/* Both parameters and return values need conversion. In particular modf
+ * takes its out pointer in r2 on Android and r0 in the host libm. Keep
+ * the host prototypes intact so the compiler generates both call ABIs. */
+#define ARM_UNARY(type, suffix, fn) \
+	BIONIC_PCS type bionic_##fn##suffix(type x) { return fn##suffix(x); }
+#define ARM_BINARY(type, suffix, fn) \
+	BIONIC_PCS type bionic_##fn##suffix(type x, type y) { return fn##suffix(x, y); }
+#define ARM_MATH(macro, fn) macro(float, f, fn) macro(double, , fn) macro(long double, l, fn)
+ARM_MATH(ARM_UNARY, acos)
+ARM_MATH(ARM_UNARY, asin)
+ARM_MATH(ARM_UNARY, atan)
+ARM_MATH(ARM_BINARY, atan2)
+ARM_MATH(ARM_UNARY, ceil)
+ARM_MATH(ARM_UNARY, cos)
+ARM_MATH(ARM_UNARY, cosh)
+ARM_MATH(ARM_UNARY, exp)
+ARM_MATH(ARM_UNARY, exp2)
+ARM_MATH(ARM_UNARY, expm1)
+ARM_MATH(ARM_UNARY, fabs)
+ARM_MATH(ARM_UNARY, floor)
+ARM_MATH(ARM_BINARY, fmax)
+ARM_MATH(ARM_BINARY, fmin)
+ARM_MATH(ARM_BINARY, fmod)
+ARM_MATH(ARM_BINARY, hypot)
+ARM_MATH(ARM_UNARY, log)
+ARM_MATH(ARM_UNARY, log2)
+ARM_MATH(ARM_UNARY, log10)
+ARM_MATH(ARM_UNARY, log1p)
+ARM_MATH(ARM_BINARY, pow)
+ARM_MATH(ARM_UNARY, rint)
+ARM_MATH(ARM_UNARY, round)
+ARM_MATH(ARM_UNARY, sin)
+ARM_MATH(ARM_UNARY, sinh)
+ARM_MATH(ARM_UNARY, sqrt)
+ARM_MATH(ARM_UNARY, tan)
+ARM_MATH(ARM_UNARY, tanh)
+ARM_MATH(ARM_UNARY, trunc)
+
+#define ARM_MIXED(type, suffix) \
+	BIONIC_PCS type bionic_modf##suffix(type x, type *out) { return modf##suffix(x, out); } \
+	BIONIC_PCS type bionic_frexp##suffix(type x, int *out) { return frexp##suffix(x, out); } \
+	BIONIC_PCS type bionic_ldexp##suffix(type x, int n) { return ldexp##suffix(x, n); } \
+	BIONIC_PCS long bionic_lround##suffix(type x) { return lround##suffix(x); } \
+	BIONIC_PCS long long bionic_llround##suffix(type x) { return llround##suffix(x); } \
+	BIONIC_PCS void bionic_sincos##suffix(type x, type *s, type *c) { sincos##suffix(x, s, c); }
+ARM_MIXED(float, f)
+ARM_MIXED(double, )
+ARM_MIXED(long double, l)
+
+BIONIC_PCS double bionic_atof(const char *s) { return atof(s); }
+BIONIC_PCS float bionic_strtof(const char *s, char **end) { return strtof(s, end); }
+BIONIC_PCS double bionic_strtod(const char *s, char **end) { return strtod(s, end); }
+BIONIC_PCS long double bionic_strtold(const char *s, char **end) { return strtold(s, end); }
 #endif

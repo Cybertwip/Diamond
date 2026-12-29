@@ -229,6 +229,7 @@ public class PolicyRuntimeTest extends TestCase {
 		Constructor<PerformanceHintManager.Session> constructor = PerformanceHintManager.Session.class.getDeclaredConstructor();
 		constructor.setAccessible(true);
 		PerformanceHintManager.Session session = constructor.newInstance();
+		session.setPreferPowerEfficiency(true);
 		try { session.updateTargetWorkDuration(0); fail(); } catch (IllegalArgumentException expected) {}
 		try { session.reportActualWorkDuration(-1); fail(); } catch (IllegalArgumentException expected) {}
 		session.close();

@@ -22,7 +22,10 @@ public class AccessibilityFallbackTest extends TestCase {
 		AccessibilityService service = new AccessibilityService() {
 			@Override public void onAccessibilityEvent(AccessibilityEvent event) { fail(); }
 			@Override public void onInterrupt() { fail(); }
+			@Override protected void onServiceConnected() { fail(); }
 		};
+		assertNull(service.onBind(new android.content.Intent(AccessibilityService.SERVICE_INTERFACE)));
+		assertNull(service.onBind(new android.content.Intent("other")));
 		service.setServiceInfo(new AccessibilityServiceInfo());
 		assertNull(service.getServiceInfo());
 		assertNull(service.getRootInActiveWindow(0));

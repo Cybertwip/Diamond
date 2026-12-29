@@ -1398,14 +1398,16 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 			finish();
 	}
 
-	/* AOSP calls the exit listener only when a splash screen was shown for this launch; ATL shows none,
-	 * so the listener is never called and the theme is not used */
-	public android.window.SplashScreen getSplashScreen() {
-		return new android.window.SplashScreen() {
+	/* AOSP returns one controller for the lifetime of an activity. No system launch surface is
+	 * installed on ATL, so no exit callback is delivered and the starting theme has no consumer. */
+	private android.window.SplashScreen splashScreen;
+	public synchronized android.window.SplashScreen getSplashScreen() {
+		if (splashScreen == null) splashScreen = new android.window.SplashScreen() {
 			public void setOnExitAnimationListener(android.window.SplashScreen.OnExitAnimationListener listener) {}
 			public void clearOnExitAnimationListener() {}
 			public void setSplashScreenTheme(int themeId) {}
 		};
+		return splashScreen;
 	}
 
 	public android.window.OnBackInvokedDispatcher getOnBackInvokedDispatcher() {
@@ -2024,6 +2026,13 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 	}
 
 	public int getMaxNumPictureInPictureActions() {
+		if (getBaseContext() != null) {
+			try {
+				return getResources().getInteger(com.android.internal.R.integer.config_pictureInPictureMaxNumberOfActions);
+			} catch (Resources.NotFoundException ignored) {
+				// Older framework resource archives lack the overlay.
+			}
+		}
 		return MAX_NUM_PICTURE_IN_PICTURE_ACTIONS;
 	}
 
@@ -2066,7 +2075,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 			    PICTURE_IN_PICTURE_MIN_ASPECT_RATIO, PICTURE_IN_PICTURE_MAX_ASPECT_RATIO));
 		}
 		// Truncate the number of actions if necessary
-		params.truncateActions(MAX_NUM_PICTURE_IN_PICTURE_ACTIONS);
+		params.truncateActions(getMaxNumPictureInPictureActions());
 	}
 
 	/* ATMS.enterPictureInPictureMode(): the params become the activity's, then the activity moves to
@@ -3333,8 +3342,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 		return false;
 	}
 
-	/* AOSP: only activities that are translucent behind (visible behind) have this and it is gone since
-	 * Android 5; requestVisibleBehind() says no and nothing is ever cancelled */
+	/* Android O removed visible-behind support. No cancellation callback can be pending. */
 	public boolean requestVisibleBehind(boolean visible) {
 		return false;
 	}
@@ -3391,11 +3399,39 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 	/* AOSP: where the activity shows when the screen is locked or turned off by the system (keyguard); the
 	 * desktop session decides, so the flags are only kept (getWindow() has them as FLAG_SHOW_WHEN_LOCKED
 	 * and FLAG_TURN_SCREEN_ON, as in AOSP) */
-	public void setShowWhenLocked(boolean showWhenLocked) {
+	private boolean inheritShowWhenLocked;
+	private boolean inheritedShowWhenLocked;
+
+	private void applyShowWhenLocked(boolean showWhenLocked) {
 		if (showWhenLocked)
 			window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED);
 		else
 			window.clearFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED);
+	}
+
+	public void setShowWhenLocked(boolean showWhenLocked) {
+		inheritedShowWhenLocked = false;
+		applyShowWhenLocked(showWhenLocked);
+		ActivityManager.records.refreshLockFlags();
+	}
+
+	public void setInheritShowWhenLocked(boolean inherit) {
+		inheritShowWhenLocked = inherit;
+		ActivityManager.records.refreshLockFlags();
+	}
+
+	/* A transient dialog may inherit the flag from the activity immediately beneath it. Never
+	 * clear an explicit request, and never turn an inherited flag into a permanent one. */
+	void refreshLockFlag(Activity below) {
+		if (window == null) return;
+		int flag = WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED;
+		if (!inheritedShowWhenLocked && (window.getAttributes().flags & flag) != 0) return;
+		boolean inherit = inheritShowWhenLocked && below != null && below.window != null
+		    && (below.window.getAttributes().flags & flag) != 0;
+		if (inherit != inheritedShowWhenLocked) {
+			inheritedShowWhenLocked = inherit;
+			applyShowWhenLocked(inherit);
+		}
 	}
 
 	public void setTurnScreenOn(boolean turnScreenOn) {
@@ -3877,7 +3913,6 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 	public void onLocalVoiceInteractionStopped() {}
 	public void requestOpenInBrowserEducation() {}
 	public void setAllowCrossUidActivitySwitchFromBelow(boolean allowed) {}
-	public void setInheritShowWhenLocked(boolean inheritShowWhenLocked) {}
 	public void setShouldDockBigOverlays(boolean shouldDockBigOverlays) { mShouldDockBigOverlays = shouldDockBigOverlays; }
 	public boolean shouldDockBigOverlays() { return mShouldDockBigOverlays; }
 	public boolean showAssist(Bundle args) {

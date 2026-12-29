@@ -54,7 +54,7 @@ public class CookieManager {
 	 * matches a pattern against the URL, so a null URL throws a NullPointerException */
 	public String getCookie(String url) {
 		Objects.requireNonNull(url, "url");
-		return native_getCookie(url);
+		return isFileUrl(url) ? null : native_getCookie(url);
 	}
 
 	/* AOSP CookieManager.setCookie(): value is a Set-Cookie header, an invalid one is ignored. As Chromium's
@@ -67,7 +67,7 @@ public class CookieManager {
 			return;
 		}
 		Objects.requireNonNull(url, "url");
-		native_setCookie(url, value);
+		if (!isFileUrl(url)) native_setCookie(url, value);
 	}
 
 	public void setCookie(String url, String value, ValueCallback<Boolean> callback) {
@@ -76,7 +76,7 @@ public class CookieManager {
 			return;
 		}
 		Objects.requireNonNull(url, "url");
-		boolean set = native_setCookie(url, value);
+		boolean set = !isFileUrl(url) && native_setCookie(url, value);
 		if (callback != null)
 			callback.onReceiveValue(set);
 	}
@@ -113,7 +113,15 @@ public class CookieManager {
 		native_setAcceptPolicy(!acceptCookie ? 1 : acceptThirdParty.containsValue(Boolean.TRUE) ? 0 : 2);
 	}
 
-	public static void setAcceptFileSchemeCookies(boolean accept) {}
+	// File URLs share an origin. The WebKit cookie backend does not support
+	// opting in to that legacy mode. Enforce the restriction at the API too.
+	private static boolean isFileUrl(String url) {
+		return url.trim().regionMatches(true, 0, "file:", 0, 5);
+	}
+
+	public static void setAcceptFileSchemeCookies(boolean accept) {
+		getInstance(); // Enforce WebView initialization and disableWebView().
+	}
 
 	private native String native_getCookie(String url);
 	private static native boolean native_setCookie(String url, String value);
@@ -123,8 +131,8 @@ public class CookieManager {
 	private static native void native_synchronizeCookies(boolean removeExpired);
 	private static native void native_setAcceptPolicy(int policy);
 
-	/* AOSP CookieManager.allowFileSchemeCookies(): file scheme cookies are off by default */
 	public static boolean allowFileSchemeCookies() {
+		getInstance();
 		return false;
 	}
 }

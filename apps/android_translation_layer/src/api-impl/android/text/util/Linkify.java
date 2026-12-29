@@ -687,11 +687,24 @@ public class Linkify {
         }
     }
 
-    /*
-     * ATL has no WebView.findAddress(); AOSP adds no map links when findAddress is unsupported
-     * ("platforms without a WebView"), so neither does ATL.
-     */
     private static final void gatherMapLinks(ArrayList<LinkSpec> links, Spannable s) {
+        String text = s.toString();
+        int offset = 0;
+        while (offset < text.length()) {
+            String address = android.webkit.WebView.findAddress(text.substring(offset));
+            if (TextUtils.isEmpty(address)) break;
+            int start = text.indexOf(address, offset);
+            if (start < 0) break;
+            LinkSpec spec = new LinkSpec();
+            spec.start = start;
+            spec.end = offset = start + address.length();
+            try {
+                spec.url = "geo:0,0?q=" + java.net.URLEncoder.encode(address, "UTF-8");
+            } catch (java.io.UnsupportedEncodingException impossible) {
+                throw new AssertionError(impossible);
+            }
+            links.add(spec);
+        }
     }
 
     private static final void pruneOverlaps(ArrayList<LinkSpec> links) {

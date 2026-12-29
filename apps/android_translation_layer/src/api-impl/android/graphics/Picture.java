@@ -7,6 +7,7 @@ public class Picture {
 	private Canvas recordingCanvas;
 	private int width;
 	private int height;
+	private boolean closed;
 
 	public Picture() {}
 
@@ -19,6 +20,7 @@ public class Picture {
 	}
 
 	public Canvas beginRecording(int width, int height) {
+		verifyValid();
 		if (recordingCanvas != null)
 			throw new IllegalStateException("Picture already recording, must call #endRecording()");
 		this.width = width;
@@ -29,22 +31,30 @@ public class Picture {
 	}
 
 	public void endRecording() {
+		verifyValid();
 		recordingCanvas = null;
 	}
 
 	public int getWidth() {
+		verifyValid();
 		return width;
 	}
 
 	public int getHeight() {
+		verifyValid();
 		return height;
 	}
 
 	public boolean requiresHardwareAcceleration() {
+		verifyValid();
+		// Playback only needs to blit the software bitmap.
 		return false;
 	}
 
 	public void draw(Canvas canvas) {
+		verifyValid();
+		if (recordingCanvas != null && canvas == recordingCanvas)
+			throw new RuntimeException("Cannot draw a picture into its recording canvas");
 		if (recordingCanvas != null)
 			endRecording();
 		if (bitmap != null)
@@ -52,6 +62,13 @@ public class Picture {
 	}
 
 	public void close() {
+		closed = true;
+		recordingCanvas = null;
 		bitmap = null;
+	}
+
+	private void verifyValid() {
+		if (closed)
+			throw new IllegalStateException("Picture is destroyed");
 	}
 }

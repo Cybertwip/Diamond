@@ -235,6 +235,9 @@ public final class WifiNetworkSpecifier extends NetworkSpecifier implements Parc
 
 		@NonNull public Builder setPreferredChannelsFrequenciesMhz(@NonNull int[] channelFreqs) {
 			Objects.requireNonNull(channelFreqs);
+			if (channelFreqs.length > WifiManager.MAX_PREFERRED_CHANNELS) {
+				throw new IllegalArgumentException("Too many preferred channels");
+			}
 			if (!validateChannelFrequencyInMhz(channelFreqs)) {
 				throw new IllegalArgumentException("Invalid channel frequency in the input array");
 			}

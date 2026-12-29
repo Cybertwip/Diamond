@@ -617,6 +617,9 @@ public final class ModemManagerPhone {
 			intent.putExtra("format", SmsConstants.FORMAT_3GPP);
 			SubscriptionManager.putPhoneIdAndSubIdExtra(intent, SLOT_INDEX, SUB_ID);
 			intent.addFlags(Intent.FLAG_RECEIVER_NO_ABORT);
+			// Matching one-shot requests take precedence over ordinary SMS delivery.
+			if (SmsController.get().handleIncomingSms(intent, sms.get("Text")))
+				return;
 			ComponentName component = SmsApplication.getDefaultSmsApplication(context, true);
 			Slog.i(TAG, "SMS received" + (component != null ? ", delivering to " + component.flattenToShortString() : ", no default SMS app"));
 			if (component != null) {

@@ -771,11 +771,10 @@ public class ViewPropertyAnimator {
 		mPendingSetupAction = new Runnable() {
 			@Override
 			public void run() {
-				// ATL: no hardware layers (no View.LAYER_TYPE_HARDWARE, setLayerType() does nothing)
-				//mView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
-				//if (mView.isAttachedToWindow()) {
-				//    mView.buildLayer();
-				//}
+				mView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+				if (mView.isAttachedToWindow()) {
+					mView.buildLayer();
+				}
 			}
 		};
 		final int currentLayerType = mView.getLayerType();

@@ -409,8 +409,8 @@ public class VectorDrawable extends Drawable {
 		return changed;
 	}
 
-	public int getOpacity() {
-		return PixelFormat.TRANSLUCENT;
+	@Override public int getOpacity() {
+		return getAlpha() == 0 ? PixelFormat.TRANSPARENT : PixelFormat.TRANSLUCENT;
 	}
 
 	@Override
@@ -648,7 +648,7 @@ public class VectorDrawable extends Drawable {
 		final String name = a.getString(R.styleable.VectorDrawable_name);
 		if (name != null) {
 			pathRenderer.mRootName = name;
-			pathRenderer.mVGTargetsMap.put(name, pathRenderer);
+			pathRenderer.mVGTargetsMap.put(name, state);
 		}
 	}
 
@@ -767,9 +767,17 @@ public class VectorDrawable extends Drawable {
 	}
 
 	static class VectorDrawableState extends ConstantState {
-		/* AOSP gives out the "alpha" property of the root here; ATL animates the renderer (see getTargetByName()) */
+		private static final FloatProperty<VectorDrawableState> ALPHA = new FloatProperty<VectorDrawableState>("alpha") {
+			@Override public void setValue(VectorDrawableState state, float value) {
+				state.mVPathRenderer.setAlpha(value);
+			}
+			@Override public Float get(VectorDrawableState state) {
+				return state.mVPathRenderer.getAlpha();
+			}
+		};
+
 		Property getProperty(String propertyName) {
-			return null;
+			return ALPHA.getName().equals(propertyName) ? ALPHA : null;
 		}
 
 		int[] mThemeAttrs;
@@ -795,6 +803,8 @@ public class VectorDrawable extends Drawable {
 				mThemeAttrs = copy.mThemeAttrs;
 				mChangingConfigurations = copy.mChangingConfigurations;
 				mVPathRenderer = new VPathRenderer(copy.mVPathRenderer);
+				if (mVPathRenderer.mRootName != null)
+					mVPathRenderer.mVGTargetsMap.put(mVPathRenderer.mRootName, this);
 				if (copy.mVPathRenderer.mFillPaint != null) {
 					mVPathRenderer.mFillPaint = new Paint(copy.mVPathRenderer.mFillPaint);
 				}
@@ -986,9 +996,6 @@ public class VectorDrawable extends Drawable {
 			mRootAlpha = copy.mRootAlpha;
 			mRootName = copy.mRootName;
 			mTargetDensity = copy.mTargetDensity;
-			if (copy.mRootName != null) {
-				mVGTargetsMap.put(copy.mRootName, this);
-			}
 		}
 
 		public boolean canApplyTheme() {

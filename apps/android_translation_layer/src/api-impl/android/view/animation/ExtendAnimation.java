@@ -20,6 +20,7 @@ import android.content.Context;
 import android.content.res.TypedArray;
 import android.graphics.Insets;
 import android.util.AttributeSet;
+import android.view.WindowInsets;
 
 /**
  * An animation that controls the outset of an object.
@@ -151,9 +152,13 @@ public class ExtendAnimation extends Animation {
 
 	/** @hide */
 	@Override
-	public boolean hasExtension() {
-		return mFromInsets.left < 0 || mFromInsets.top < 0 || mFromInsets.right < 0
-				|| mFromInsets.bottom < 0;
+	public int getExtensionEdges() {
+		int edges = 0;
+		if (mFromInsets.left < 0 || mToInsets.left < 0) edges |= WindowInsets.Side.LEFT;
+		if (mFromInsets.top < 0 || mToInsets.top < 0) edges |= WindowInsets.Side.TOP;
+		if (mFromInsets.right < 0 || mToInsets.right < 0) edges |= WindowInsets.Side.RIGHT;
+		if (mFromInsets.bottom < 0 || mToInsets.bottom < 0) edges |= WindowInsets.Side.BOTTOM;
+		return edges;
 	}
 
 	@Override

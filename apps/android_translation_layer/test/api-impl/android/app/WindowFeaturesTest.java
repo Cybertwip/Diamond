@@ -2,20 +2,33 @@
 package android.app;
 
 import android.atl.ATLLoadedApp;
+import android.appwidget.AppWidgetManager;
+import android.content.ComponentName;
 import android.content.Context;
+import android.content.ContextWrapper;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.Matrix;
 import android.graphics.drawable.ColorDrawable;
+import android.hardware.display.DisplayManager;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.Looper;
+import android.os.SystemClock;
+import android.view.Display;
 import android.view.SurfaceHolder;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
+import android.view.WindowManager;
+import android.view.animation.Animation;
 import android.widget.ImageView;
 import android.widget.ProgressBar;
+import android.window.SplashScreen;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import junit.framework.TestCase;
 
 public class WindowFeaturesTest extends TestCase {
@@ -172,5 +185,167 @@ public class WindowFeaturesTest extends TestCase {
 		activity.setHandoffEnabled(false, true);
 		assertFalse(activity.isHandoffEnabled());
 		assertFalse(activity.isHandoffFullTaskRecreationAllowed());
+	}
+
+	public void testOnlySamePackageCanRequestAssistFromTopActivity() {
+		Bundle args = new Bundle();
+		args.putString("request", "selection");
+		int[] calls = {0};
+		Activity top = new Activity() {
+			@Override public String getPackageName() { return "test.top"; }
+			@Override public boolean showAssist(Bundle supplied) {
+				assertNotSame(args, supplied);
+				assertEquals("selection", supplied.getString("request"));
+				calls[0]++;
+				return true;
+			}
+		};
+		top.component = new ComponentName("test.top", "test.top.Home");
+		ActivityManager.records.created(top, 231, 0, "test.top");
+		try {
+			new SearchManager(new ContextWrapper(context) {
+				@Override public String getPackageName() { return "test.other"; }
+			}).launchAssist(args);
+			assertEquals(0, calls[0]);
+			new SearchManager(top).launchAssist(args);
+			assertEquals(1, calls[0]);
+		} finally {
+			ActivityManager.records.destroyed(top);
+		}
+	}
+
+	public void testLockFlagTracksUnderlyingActivity() {
+		int flag = WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED;
+		Activity child = new Activity();
+		child.window = new Window(context);
+		activity.component = new ComponentName("test.lock", "test.lock.Parent");
+		child.component = new ComponentName("test.lock", "test.lock.Child");
+		ActivityManager.records.created(activity, 232, 0, "test.lock");
+		ActivityManager.records.created(child, 232, 0, "test.lock");
+		try {
+			child.setInheritShowWhenLocked(true);
+			assertEquals(0, child.window.getAttributes().flags & flag);
+			activity.setShowWhenLocked(true);
+			assertEquals(flag, child.window.getAttributes().flags & flag);
+			child.setInheritShowWhenLocked(false);
+			assertEquals(0, child.window.getAttributes().flags & flag);
+			child.setShowWhenLocked(true);
+			child.setInheritShowWhenLocked(true);
+			activity.setShowWhenLocked(false);
+			assertEquals(flag, child.window.getAttributes().flags & flag);
+			child.setShowWhenLocked(false);
+			assertEquals(0, child.window.getAttributes().flags & flag);
+			activity.setShowWhenLocked(true);
+			ActivityManager.records.destroyed(activity);
+			assertEquals(0, child.window.getAttributes().flags & flag);
+		} finally {
+			ActivityManager.records.destroyed(child);
+			ActivityManager.records.destroyed(activity);
+		}
+	}
+
+	public void testDesktopLaunchAndRelease() {
+		SplashScreen splash = activity.getSplashScreen();
+		assertSame(splash, activity.getSplashScreen());
+		assertNotSame(splash, new Activity().getSplashScreen());
+		splash.setOnExitAnimationListener(view -> fail("No starting surface"));
+		splash.setSplashScreenTheme(android.R.style.Theme);
+		splash.clearOnExitAnimationListener();
+		splash.setSplashScreenTheme(0);
+		assertFalse(activity.isLaunchedFromBubble());
+		assertFalse(activity.requestVisibleBehind(true));
+		activity.onVisibleBehindCanceled();
+		assertFalse(activity.requestVisibleBehind(false));
+		assertFalse(activity.setTranslucent(true));
+		assertFalse(activity.setTranslucent(false));
+		assertFalse(activity.releaseInstance());
+		assertFalse(activity.isDestroyed());
+		assertFalse(activity.isFinishing());
+		assertEquals(3, activity.getMaxNumPictureInPictureActions());
+		int flags = activity.window.getAttributes().flags;
+		activity.setRecentsScreenshotEnabled(false);
+		activity.setDisablePreviewScreenshots(false);
+		activity.requestOpenInBrowserEducation();
+		activity.setAllowCrossUidActivitySwitchFromBelow(true);
+		activity.setAllowCrossUidActivitySwitchFromBelow(false);
+		assertEquals(flags, activity.window.getAttributes().flags);
+		assertNull(broadcast);
+	}
+
+	public void testDesktopDoesNotAcquireSystemLocks() {
+		ActivityManager manager = new ActivityManager();
+		KeyguardManager keyguard = new KeyguardManager();
+		boolean locked = keyguard.isKeyguardLocked();
+		KeyguardManager.KeyguardLock lock = keyguard.newKeyguardLock("test");
+		lock.disableKeyguard();
+		assertEquals(locked, keyguard.isKeyguardLocked());
+		lock.reenableKeyguard();
+		assertEquals(locked, keyguard.isKeyguardLocked());
+		activity.startLockTask();
+		assertFalse(manager.isInLockTaskMode());
+		activity.showLockTaskEscapeMessage();
+		activity.stopLockTask();
+		assertEquals(ActivityManager.LOCK_TASK_MODE_NONE, manager.getLockTaskModeState());
+		assertNull(broadcast);
+	}
+
+	public void testNoSystemPanelsOrPinning() {
+		StatusBarManager status = new StatusBarManager();
+		status.expandNotificationsPanel();
+		status.expandSettingsPanel();
+		status.collapsePanels();
+		int[] result = {-1};
+		ComponentName component = new ComponentName("test.panel", "test.panel.Tile");
+		status.requestAddTileService(component, "test", android.graphics.drawable.Icon.createWithResource(
+		    "test.panel", 1), Runnable::run, value -> result[0] = value);
+		assertEquals(StatusBarManager.TILE_ADD_REQUEST_ERROR_NO_STATUS_BAR_SERVICE, result[0]);
+		AppWidgetManager widgets = new AppWidgetManager();
+		assertFalse(widgets.isRequestPinAppWidgetSupported());
+		assertFalse(widgets.requestPinAppWidget(component, Bundle.EMPTY, null));
+		assertEquals(0, widgets.getAppWidgetIds(component).length);
+		assertNull(context.getSystemService(android.view.contentcapture.ContentCaptureManager.class));
+	}
+
+	public void testExactAlarmDispatch() throws Exception {
+		HandlerThread thread = new HandlerThread("alarm-test");
+		thread.start();
+		try {
+			AlarmManager alarms = new AlarmManager();
+			assertTrue(alarms.canScheduleExactAlarms());
+			CountDownLatch called = new CountDownLatch(1);
+			alarms.setExact(AlarmManager.ELAPSED_REALTIME, SystemClock.elapsedRealtime(),
+			    "test", called::countDown, new Handler(thread.getLooper()));
+			assertTrue(called.await(5, TimeUnit.SECONDS));
+		} finally {
+			thread.quit();
+			thread.join(5000);
+		}
+	}
+
+	public void testExitAnimationOnlyClosesAtEnd() {
+		int[] closes = {0};
+		Animation.AnimationListener listener = Dialog.onExitComplete(() -> closes[0]++);
+		listener.onAnimationStart(null);
+		listener.onAnimationRepeat(null);
+		assertEquals(0, closes[0]);
+		listener.onAnimationEnd(null);
+		assertEquals(1, closes[0]);
+	}
+
+	public void testPresentationIgnoresAddedDisplay() throws Exception {
+		int[] changes = {0};
+		Display display = new Display();
+		Presentation presentation = new Presentation(context, display) {
+			@Override public void onDisplayChanged() { changes[0]++; }
+			@Override public void onDisplayRemoved() { fail("Display still attached"); }
+		};
+		java.lang.reflect.Field field = Presentation.class.getDeclaredField("mDisplayListener");
+		field.setAccessible(true);
+		DisplayManager.DisplayListener listener = (DisplayManager.DisplayListener)field.get(presentation);
+		listener.onDisplayAdded(display.getDisplayId() + 1);
+		assertSame(display, presentation.getDisplay());
+		assertEquals(0, changes[0]);
+		listener.onDisplayChanged(display.getDisplayId());
+		assertEquals(1, changes[0]);
 	}
 }

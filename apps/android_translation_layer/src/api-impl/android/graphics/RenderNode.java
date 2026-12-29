@@ -114,6 +114,10 @@ public final class RenderNode extends android.view.RenderNode {
 		return hasDisplayList;
 	}
 
+	void discardTree() {
+		discardDisplayListTree();
+	}
+
 	/* the property transforms, with hwui's order: the render effect, the clip in local coordinates (a
 	 * rounded outline clips round), the elevation shadow outside of it, then translate by the position and
 	 * translation and transform around the pivot */
@@ -535,11 +539,18 @@ public final class RenderNode extends android.view.RenderNode {
 		return uniqueId;
 	}
 
+	/* Approximate the Java node's fields (base and subclass),
+	 * two list headers and the always-owned outline bounds on ARMhf. */
+	private long propertyBytes() {
+		return 256L + (clipRect == null ? 0 : 24) + (outline == null ? 0 : 32)
+		    + (animationMatrix == null ? 0 : 48);
+	}
+
 	public long computeApproximateMemoryUsage() {
-		return 0;
+		return propertyBytes() + displayListBytes(false);
 	}
 
 	public long computeApproximateMemoryAllocated() {
-		return 0;
+		return propertyBytes() + displayListBytes(true);
 	}
 }

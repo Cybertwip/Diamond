@@ -1928,7 +1928,8 @@ public final class Call {
 	 * an outgoing call. Optionally sets this account as the default account.
 	 */
 	public void phoneAccountSelected(PhoneAccountHandle accountHandle, boolean setDefault) {
-
+		// ATL routes self-managed calls to their explicit account before publishing
+		// the Call. No local call is waiting in STATE_SELECT_PHONE_ACCOUNT.
 	}
 
 	/**

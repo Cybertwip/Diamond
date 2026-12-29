@@ -174,7 +174,6 @@ public class PasswordTransformationMethod implements TransformationMethod, TextW
 
 	@Override
 	public void afterTextChanged(Editable s) {
-		// TODO Auto-generated method stub
-		throw new UnsupportedOperationException("Unimplemented method 'afterTextChanged'");
+		// Password visibility is updated by onTextChanged, as in AOSP.
 	}
 }

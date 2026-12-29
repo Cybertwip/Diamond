@@ -2,7 +2,10 @@
 package android.accounts;
 
 import android.app.Activity;
+import android.content.ComponentName;
+import android.content.Context;
 import android.content.ContextWrapper;
+import android.content.ServiceConnection;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
@@ -15,6 +18,7 @@ import android.os.Message;
 import android.os.MessageQueue;
 import com.android.server.accounts.AccountManagerService;
 import java.io.IOException;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -494,6 +498,54 @@ public class AccountManagerTest extends TestCase {
 		assertEquals("two", owner.getPassword(SECOND));
 		drain();
 		assertTrue(events.isEmpty());
+	}
+
+	public void testRequestContinuedKeepsAuthenticatorSessionOpen() throws Exception {
+		ComponentName component = new ComponentName(OWNER, "Authenticator");
+		ServiceConnection[] bound = new ServiceConnection[1];
+		Context context = new ContextWrapper(null) {
+			@Override public boolean bindService(Intent intent, ServiceConnection connection, int flags) {
+				assertEquals(component, intent.getComponent());
+				bound[0] = connection;
+				return true;
+			}
+			@Override public void unbindService(ServiceConnection connection) {
+				assertSame(bound[0], connection);
+				bound[0] = null;
+			}
+		};
+
+		// Install one local authenticator in a private service instance, leaving the process singleton alone.
+		Constructor<AccountManagerService> ctor = AccountManagerService.class.getDeclaredConstructor(Context.class);
+		ctor.setAccessible(true);
+		AccountManagerService service = ctor.newInstance(context);
+		Field cacheField = AccountManagerService.class.getDeclaredField("mAuthenticatorCache");
+		cacheField.setAccessible(true);
+		Object cache = cacheField.get(service);
+		Constructor<?> entry = Class.forName(cache.getClass().getName() + "$ServiceInfo")
+		        .getDeclaredConstructor(AuthenticatorDescription.class, ComponentName.class, int.class);
+		entry.setAccessible(true);
+		Field services = cache.getClass().getDeclaredField("mServices");
+		services.setAccessible(true);
+		services.set(cache, Collections.singletonList(entry.newInstance(
+		        owner.getAuthenticatorTypes()[0], component, 1)));
+
+		List<Bundle> answers = new ArrayList<>();
+		service.hasFeatures(new IAccountManagerResponse.Stub() {
+			@Override public void onResult(Bundle result) { answers.add(result); }
+			@Override public void onError(int code, String message) { fail(message); }
+		}, FIRST, new String[]{"test"});
+		IAccountAuthenticatorResponse session = (IAccountAuthenticatorResponse)bound[0];
+		session.onRequestContinued();
+		session.onRequestContinued();
+		assertTrue(answers.isEmpty());
+		assertSame(session, bound[0]);
+		Bundle result = new Bundle();
+		result.putBoolean(KEY_BOOLEAN_RESULT, true);
+		session.onResult(result);
+		assertNull(bound[0]);
+		assertEquals(1, answers.size());
+		assertTrue(answers.get(0).getBoolean(KEY_BOOLEAN_RESULT));
 	}
 
 	public void testFeatureAndTokenRequestsUseCallingManager() throws Exception {

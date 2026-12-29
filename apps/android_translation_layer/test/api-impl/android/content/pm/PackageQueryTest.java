@@ -22,6 +22,16 @@ import junit.framework.TestCase;
 import static android.content.pm.PackageManager.*;
 
 public class PackageQueryTest extends TestCase {
+	public void testMissingIconUsesDefault() {
+		PackageManager pm = new PackageManager();
+		ApplicationInfo info = new ApplicationInfo();
+		info.packageName = "android";
+		info.icon = 0x01ffffff;
+		assertNull(pm.getDrawable(info.packageName, 0, info));
+		assertNull(pm.getDrawable(info.packageName, info.icon, info));
+		assertNotNull(info.loadIcon(pm));
+	}
+
 	private static final String APP = "org.example.store", OTHER = "org.example.reader";
 	private static final String CALL = "android.permission.CALL_PHONE";
 	private static final ComponentName ENTRY = new ComponentName(APP, APP + ".Entry");

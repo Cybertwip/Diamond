@@ -7,13 +7,51 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+#undef android_media_MediaRecorder_MEDIA_RECORDER_ERROR_UNKNOWN
+#define android_media_MediaRecorder_MEDIA_RECORDER_ERROR_UNKNOWN 1L
+#undef android_media_MediaRecorder_MEDIA_ERROR_SERVER_DIED
+#define android_media_MediaRecorder_MEDIA_ERROR_SERVER_DIED 100L
+#undef android_media_MediaRecorder_MEDIA_RECORDER_INFO_UNKNOWN
+#define android_media_MediaRecorder_MEDIA_RECORDER_INFO_UNKNOWN 1L
+#undef android_media_MediaRecorder_MEDIA_RECORDER_INFO_MAX_DURATION_REACHED
+#define android_media_MediaRecorder_MEDIA_RECORDER_INFO_MAX_DURATION_REACHED 800L
+#undef android_media_MediaRecorder_MEDIA_RECORDER_INFO_MAX_FILESIZE_REACHED
+#define android_media_MediaRecorder_MEDIA_RECORDER_INFO_MAX_FILESIZE_REACHED 801L
+#undef android_media_MediaRecorder_MEDIA_RECORDER_INFO_MAX_FILESIZE_APPROACHING
+#define android_media_MediaRecorder_MEDIA_RECORDER_INFO_MAX_FILESIZE_APPROACHING 802L
+#undef android_media_MediaRecorder_MEDIA_RECORDER_INFO_NEXT_OUTPUT_FILE_STARTED
+#define android_media_MediaRecorder_MEDIA_RECORDER_INFO_NEXT_OUTPUT_FILE_STARTED 803L
 /*
  * Class:     android_media_MediaRecorder
  * Method:    nativePrepare
- * Signature: (Ljava/lang/String;IIIIII)J
+ * Signature: (Ljava/lang/String;IIZIIIILjava/lang/String;IIIII)J
  */
 JNIEXPORT jlong JNICALL Java_android_media_MediaRecorder_nativePrepare
-  (JNIEnv *, jclass, jstring, jint, jint, jint, jint, jint, jint);
+  (JNIEnv *, jclass, jstring, jint, jint, jboolean, jint, jint, jint, jint, jstring, jint, jint, jint, jint, jint);
+
+/*
+ * Class:     android_media_MediaRecorder
+ * Method:    nativePrepareConfigured
+ * Signature: (Ljava/lang/String;IIZIIIILjava/lang/String;IIIIILjava/lang/String;D)J
+ */
+JNIEXPORT jlong JNICALL Java_android_media_MediaRecorder_nativePrepareConfigured
+  (JNIEnv *, jclass, jstring, jint, jint, jboolean, jint, jint, jint, jint, jstring, jint, jint, jint, jint, jint, jstring, jdouble);
+
+/*
+ * Class:     android_media_MediaRecorder
+ * Method:    nativeOutputSize
+ * Signature: (J)J
+ */
+JNIEXPORT jlong JNICALL Java_android_media_MediaRecorder_nativeOutputSize
+  (JNIEnv *, jclass, jlong);
+
+/*
+ * Class:     android_media_MediaRecorder
+ * Method:    nativeWriteVideo
+ * Signature: (JJ[Ljava/nio/ByteBuffer;[I[IIIJ)I
+ */
+JNIEXPORT jint JNICALL Java_android_media_MediaRecorder_nativeWriteVideo
+  (JNIEnv *, jclass, jlong, jlong, jobjectArray, jintArray, jintArray, jint, jint, jlong);
 
 /*
  * Class:     android_media_MediaRecorder
@@ -42,9 +80,9 @@ JNIEXPORT jint JNICALL Java_android_media_MediaRecorder_nativeGetMaxAmplitude
 /*
  * Class:     android_media_MediaRecorder
  * Method:    nativeStop
- * Signature: (J)V
+ * Signature: (J)Z
  */
-JNIEXPORT void JNICALL Java_android_media_MediaRecorder_nativeStop
+JNIEXPORT jboolean JNICALL Java_android_media_MediaRecorder_nativeStop
   (JNIEnv *, jclass, jlong);
 
 #ifdef __cplusplus

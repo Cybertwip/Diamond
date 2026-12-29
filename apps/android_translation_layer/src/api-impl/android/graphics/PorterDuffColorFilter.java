@@ -37,7 +37,6 @@ public class PorterDuffColorFilter extends ColorFilter {
 	public PorterDuffColorFilter(int color, PorterDuff.Mode mode) {
 		mColor = color;
 		mMode = mode;
-		update();
 	}
 
 	/**
@@ -67,7 +66,6 @@ public class PorterDuffColorFilter extends ColorFilter {
 	 */
 	public void setColor(int color) {
 		mColor = color;
-		update();
 	}
 
 	/**
@@ -95,12 +93,6 @@ public class PorterDuffColorFilter extends ColorFilter {
 	 */
 	public void setMode(PorterDuff.Mode mode) {
 		mMode = mode;
-		update();
-	}
-
-	private void update() {
-		// destroyFilter(native_instance);
-		// native_instance = native_CreatePorterDuffFilter(mColor, mMode.nativeInt);
 	}
 
 	@Override
@@ -123,5 +115,4 @@ public class PorterDuffColorFilter extends ColorFilter {
 		return 31 * mMode.hashCode() + mColor;
 	}
 
-	private static native long native_CreatePorterDuffFilter(int srcColor, int porterDuffMode);
 }

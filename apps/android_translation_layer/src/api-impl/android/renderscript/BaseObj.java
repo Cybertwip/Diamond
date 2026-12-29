@@ -4,12 +4,15 @@ package android.renderscript;
  * plain Java memory, so destroy() only marks them. */
 public class BaseObj {
 	private boolean mDestroyed;
+	private final RenderScript mContext;
 
 	BaseObj(RenderScript rs) {
 		rs.validate();
+		mContext = rs;
 	}
 
 	void checkValid() {
+		mContext.validate();
 		if (mDestroyed) {
 			throw new RSInvalidStateException("using a destroyed object.");
 		}

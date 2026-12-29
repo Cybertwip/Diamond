@@ -873,7 +873,12 @@ public abstract class Animation implements Cloneable {
 	 * @hide
 	 */
 	public boolean hasExtension() {
-		return false;
+		return getExtensionEdges() != 0;
+	}
+
+	/** @hide The WindowInsets.Side mask of edges requiring extra drawing space. */
+	public int getExtensionEdges() {
+		return 0;
 	}
 
 	/**

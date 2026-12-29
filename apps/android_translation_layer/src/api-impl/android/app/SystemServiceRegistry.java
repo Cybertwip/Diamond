@@ -194,7 +194,7 @@ public final class SystemServiceRegistry {
                 new CachedServiceFetcher<ActivityManager>() {
             @Override
             public ActivityManager createService(ContextImpl ctx) {
-                return new ActivityManager();
+                return new ActivityManager(ctx);
             }});
 
         registerService(Context.USB_SERVICE, UsbManager.class,
@@ -402,7 +402,7 @@ public final class SystemServiceRegistry {
                 new CachedServiceFetcher<SearchManager>() {
             @Override
             public SearchManager createService(ContextImpl ctx) {
-                return new SearchManager();
+                return new SearchManager(ctx);
             }});
 
         registerService(Context.STORAGE_SERVICE, StorageManager.class,

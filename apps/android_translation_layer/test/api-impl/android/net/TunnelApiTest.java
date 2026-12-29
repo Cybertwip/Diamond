@@ -14,6 +14,16 @@ public class TunnelApiTest extends TestCase {
 		if (library != null) System.load(library);
 	}
 
+	public void testIpSecAlgorithmRegistry() {
+		java.util.Set<String> supported = IpSecAlgorithm.getSupportedAlgorithms();
+		assertTrue(supported.contains(IpSecAlgorithm.CRYPT_AES_CBC));
+		assertTrue(supported.contains(IpSecAlgorithm.AUTH_CRYPT_AES_GCM));
+		assertFalse(supported.contains(IpSecAlgorithm.CRYPT_NULL));
+		try { supported.clear(); fail(); } catch (UnsupportedOperationException expected) {}
+		assertEquals(IpSecAlgorithm.CRYPT_AES_CBC,
+		    new IpSecAlgorithm(IpSecAlgorithm.CRYPT_AES_CBC, new byte[16]).getName());
+	}
+
 	public void testVpnMetadataAndConsent() {
 		PlatformVpnProfile profile = new PlatformVpnProfile(PlatformVpnProfile.TYPE_IKEV2_IPSEC_PSK, true, false) {};
 		assertEquals(7, profile.getType());

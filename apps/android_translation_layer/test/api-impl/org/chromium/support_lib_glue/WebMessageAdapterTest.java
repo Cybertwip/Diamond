@@ -27,7 +27,7 @@ public class WebMessageAdapterTest extends TestCase {
 		assertEquals(original.getData(), message.getData());
 		assertNull(original.getPorts());
 		assertNull(message.getPorts());
-		assertFalse(Arrays.asList(message.getSupportedFeatures()).contains("WEB_MESSAGE_ARRAY_BUFFER"));
+		assertEquals(0, message.getSupportedFeatures().length);
 		assertTrue(Arrays.asList(new SupportLibReflectionUtil.WebViewProviderFactory()
 				.getSupportedFeatures()).contains("WEB_MESSAGE_LISTENER"));
 	}

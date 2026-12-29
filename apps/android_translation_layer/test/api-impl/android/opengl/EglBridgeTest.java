@@ -10,6 +10,32 @@ public class EglBridgeTest extends TestCase {
 		if (library != null) System.load(library);
 	}
 
+	public void testContextClientState() {
+		EGL10 egl = (EGL10) javax.microedition.khronos.egl.EGLContext.getEGL();
+		assertSame(egl, javax.microedition.khronos.egl.EGLContext.getEGL());
+		javax.microedition.khronos.egl.EGLContext first = new javax.microedition.khronos.egl.EGLContext(1);
+		javax.microedition.khronos.egl.EGLContext second = new javax.microedition.khronos.egl.EGLContext(2);
+		assertEquals(first, new javax.microedition.khronos.egl.EGLContext(1));
+		assertFalse(first.equals(second));
+		assertSame(first.getGL(), first.getGL());
+		assertNotSame(first.getGL(), second.getGL());
+		assertTrue(first.getGL() instanceof javax.microedition.khronos.opengles.GL11);
+		assertTrue(egl.eglReleaseThread());
+		assertSame(EGL10.EGL_NO_CONTEXT, egl.eglGetCurrentContext());
+	}
+
+	public void testNoNativePixmap() {
+		EGL10 egl = (EGL10) javax.microedition.khronos.egl.EGLContext.getEGL();
+		try { egl.eglCopyBuffers(EGL10.EGL_NO_DISPLAY, EGL10.EGL_NO_SURFACE, new Object()); fail(); }
+		catch (UnsupportedOperationException expected) {}
+		try { egl.eglCreatePixmapSurface(EGL10.EGL_NO_DISPLAY, null, new Object(), null); fail(); }
+		catch (UnsupportedOperationException expected) {}
+		try { EGL14.eglCopyBuffers(EGL14.EGL_NO_DISPLAY, EGL14.EGL_NO_SURFACE, 0); fail(); }
+		catch (UnsupportedOperationException expected) {}
+		try { EGL14.eglCreatePixmapSurface(EGL14.EGL_NO_DISPLAY, null, 0, null, 0); fail(); }
+		catch (UnsupportedOperationException expected) {}
+	}
+
 	public void testBothApisConsumeSameThreadError() {
 		EGL10 egl = (EGL10) javax.microedition.khronos.egl.EGLContext.getEGL();
 		int[] count = { 7, 11, 12 };

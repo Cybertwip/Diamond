@@ -414,7 +414,15 @@ public class TelephonyManager {
 		return false;
 	}
 
-	private static final java.util.Map<Object, Runnable> sPhoneStateListeners = new java.util.concurrent.ConcurrentHashMap<>();
+	private static final java.util.Map<Object, PhoneRegistration> sPhoneStateListeners = new java.util.concurrent.ConcurrentHashMap<>();
+	private static volatile int sChangingCarrierSubId = SubscriptionManager.INVALID_SUBSCRIPTION_ID;
+
+	static void notifyCarrierNetworkChange(int subId, boolean active) {
+		sChangingCarrierSubId = active ? subId : SubscriptionManager.INVALID_SUBSCRIPTION_ID;
+		for (PhoneRegistration registration : sPhoneStateListeners.values()) {
+			if (registration.carrier != null) registration.dispatchCarrierChange();
+		}
+	}
 
 	// Both listener APIs observe the same per-subscription snapshots. The last
 	// value is private to each registration so apps may mutate their copies.
@@ -426,6 +434,8 @@ public class TelephonyManager {
 		BiConsumer<Integer, Integer> data;
 		IntConsumer calls;
 		Consumer<SignalStrength> signal;
+		TelephonyCallback.CarrierNetworkListener carrier;
+		private Boolean lastCarrierChange;
 		private ServiceState lastService;
 		private SignalStrength lastSignal;
 		private int lastData = -1, lastType = -1, lastCall = -1;
@@ -438,7 +448,7 @@ public class TelephonyManager {
 
 		void start() {
 			ModemManagerPhone phone = subscriptionPhone();
-			if (phone == null || (service == null && data == null && calls == null && signal == null)) {
+			if (phone == null || (service == null && data == null && calls == null && signal == null && carrier == null)) {
 				unregister(listener);
 				return;
 			}
@@ -468,10 +478,21 @@ public class TelephonyManager {
 			});
 		}
 
+		private synchronized void dispatchCarrierChange() {
+			int changingSubId = sChangingCarrierSubId;
+			boolean active = changingSubId != SubscriptionManager.INVALID_SUBSCRIPTION_ID
+					&& changingSubId == getSubscriptionId();
+			if (lastCarrierChange == null || active != lastCarrierChange) {
+				lastCarrierChange = active;
+				dispatch(() -> carrier.onCarrierNetworkChange(active));
+			}
+		}
+
 		@Override public synchronized void run() {
 			if (sPhoneStateListeners.get(listener) != this)
 				return;
 			ModemManagerPhone phone = subscriptionPhone();
+			if (carrier != null) dispatchCarrierChange();
 			if (service != null) {
 				ServiceState state = serviceState(phone, location);
 				if (!state.equals(lastService)) {
@@ -554,6 +575,8 @@ public class TelephonyManager {
 			registration.calls = ((TelephonyCallback.CallStateListener) callback)::onCallStateChanged;
 		if (callback instanceof TelephonyCallback.SignalStrengthsListener)
 			registration.signal = ((TelephonyCallback.SignalStrengthsListener) callback)::onSignalStrengthsChanged;
+		if (callback instanceof TelephonyCallback.CarrierNetworkListener)
+			registration.carrier = (TelephonyCallback.CarrierNetworkListener) callback;
 		registration.start();
 	}
 

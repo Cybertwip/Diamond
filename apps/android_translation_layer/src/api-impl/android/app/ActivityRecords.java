@@ -27,6 +27,7 @@ final class ActivityRecords {
 			if (base.getComponent() == null) base.setComponent(activity.component);
 		}
 		stack.add(activity);
+		activity.refreshLockFlag(stack.size() > 1 ? stack.get(stack.size() - 2) : null);
 		if (start == null) {
 			// ActivityInfo and ApplicationStartInfo assign different numbers to these modes.
 			int mode = launchMode == ActivityInfo.LAUNCH_SINGLE_TASK ? ApplicationStartInfo.LAUNCH_MODE_SINGLE_TASK
@@ -41,6 +42,15 @@ final class ActivityRecords {
 		if (index >= 0 && index != stack.size() - 1) {
 			stack.remove(index);
 			stack.add(activity);
+			refreshLockFlags();
+		}
+	}
+
+	synchronized void refreshLockFlags() {
+		Activity below = null;
+		for (Activity current : stack) {
+			current.refreshLockFlag(below);
+			below = current;
 		}
 	}
 
@@ -52,7 +62,10 @@ final class ActivityRecords {
 
 	synchronized void destroyed(Activity activity) {
 		int index = indexOf(activity);
-		if (index >= 0) stack.remove(index);
+		if (index >= 0) {
+			stack.remove(index);
+			if (index < stack.size()) refreshLockFlags();
+		}
 		if (stack.isEmpty()) base = null;
 	}
 

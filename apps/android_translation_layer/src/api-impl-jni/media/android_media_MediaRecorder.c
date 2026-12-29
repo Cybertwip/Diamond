@@ -313,7 +313,7 @@ JNIEXPORT jlong JNICALL Java_android_media_MediaRecorder_nativePrepareConfigured
 		if (!ok)
 			rate = has48 ? 48000 : rates[0];
 	}
-	unsigned int alsa_channels;
+	unsigned int alsa_channels = channels == 2 ? 2 : 1;
 	ret = snd_pcm_open(&r->pcm, PCM_DEVICE, SND_PCM_STREAM_CAPTURE, 0);
 	if (ret < 0) {
 		printf("MediaRecorder: no microphone: %s\n", snd_strerror(ret));
@@ -322,11 +322,12 @@ JNIEXPORT jlong JNICALL Java_android_media_MediaRecorder_nativePrepareConfigured
 	}
 	snd_pcm_hw_params_t *params;
 	snd_pcm_hw_params_alloca(&params);
-	helper_hw_params_init(r->pcm, params, rate, channels == 2 ? 12 : 16, SND_PCM_FORMAT_S16_LE, &alsa_channels);
-	if (snd_pcm_hw_params(r->pcm, params) < 0)
+	if (helper_hw_params_init(r->pcm, params, rate, alsa_channels, SND_PCM_FORMAT_S16_LE) < 0 ||
+	    snd_pcm_hw_params(r->pcm, params) < 0)
 		goto fail;
 	unsigned int got_rate = rate;
-	snd_pcm_hw_params_get_rate(params, &got_rate, NULL);
+	if (snd_pcm_hw_params_get_rate(params, &got_rate, NULL) < 0 || !got_rate)
+		goto fail;
 
 	enum AVSampleFormat fmt = AV_SAMPLE_FMT_S16;
 	const enum AVSampleFormat *fmts = NULL;

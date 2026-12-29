@@ -184,16 +184,21 @@ public class WifiP2pManager {
 	}
 
 	public static final class Channel implements AutoCloseable {
+		private volatile boolean closed;
+
 		private Channel() {}
 
 		@Override
-		public void close() {}
+		public void close() {
+			closed = true;
+		}
 	}
 
 	private static void checkChannel(Channel c) {
 		if (c == null) {
 			throw new IllegalArgumentException("Channel needs to be initialized");
 		}
+		if (c.closed) throw new IllegalStateException("Channel is closed");
 	}
 
 	private static void checkServiceInfo(WifiP2pServiceInfo info) {

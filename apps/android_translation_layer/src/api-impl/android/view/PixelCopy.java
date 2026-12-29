@@ -47,8 +47,14 @@ public final class PixelCopy {
 		if (srcRect != null && srcRect.isEmpty()) {
 			throw new IllegalArgumentException("sourceRect is empty");
 		}
-		// no buffer of the surface can be read back in ATL
-		listenerThread.post(() -> listener.onPixelCopyFinished(ERROR_SOURCE_NO_DATA));
+		int status = surfaceStatus(source);
+		listenerThread.post(() -> listener.onPixelCopyFinished(status));
+	}
+
+	private static int surfaceStatus(Surface source) {
+		SurfaceView owner = source.atlView;
+		if (!source.isValid() || (owner != null && owner.isSecureSurface())) return ERROR_SOURCE_INVALID;
+		return ERROR_SOURCE_NO_DATA;
 	}
 
 	public static void request(Window source, Bitmap dest, OnPixelCopyFinishedListener listener, Handler listenerThread) {
@@ -213,8 +219,7 @@ public final class PixelCopy {
 
 		public void request(Executor callbackExecutor, Consumer<Result> listener) {
 			if (mSource != null) {
-				// AOSP: ERROR_SOURCE_INVALID for a released surface, else the copy; ATL has no data to copy
-				int status = mSource.isValid() ? ERROR_SOURCE_NO_DATA : ERROR_SOURCE_INVALID;
+				int status = surfaceStatus(mSource);
 				callbackExecutor.execute(() -> listener.accept(new Result(status, null)));
 				return;
 			}

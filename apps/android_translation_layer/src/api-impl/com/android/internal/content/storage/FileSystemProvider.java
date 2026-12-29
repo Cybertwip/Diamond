@@ -24,6 +24,7 @@ import android.database.MatrixCursor;
 import android.database.MatrixCursor.RowBuilder;
 import android.graphics.Point;
 import android.net.Uri;
+import android.os.Bundle;
 import android.os.CancellationSignal;
 import android.os.FileObserver;
 import android.os.FileUtils;
@@ -42,6 +43,11 @@ import com.android.internal.util.ArrayUtils;
 import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.IOException;
+import java.nio.file.FileVisitResult;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.Arrays;
 import java.util.LinkedList;
 import java.util.List;
@@ -54,7 +60,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * AOSP 16's FileSystemProvider without what needs MediaProvider: there is no MediaStore.scanFile() (ATL's
  * media index brings itself up to date, ATLMediaContentProvider), no transcoding for the calling uid (a file
  * is opened for reading as it is, like FileUtils.convertToModernFd() has no modern fd), no MetadataReader
- * (so no FLAG_SUPPORTS_METADATA and no getDocumentMetadata()), and the trash API of the flags
+ * (metadata is available for directories only), and the trash API of the flags
  * enableDocumentsTrashApi/enableTrashAndRestoreByFilePathApi is left out; querySearchDocuments() of the
  * subclasses that search (ExternalStorageProvider) too.
  */
@@ -447,9 +453,45 @@ public abstract class FileSystemProvider extends DocumentsProvider {
 		return false;
 	}
 
-	/* AOSP: MetadataReader.isSupportedMimeType(mimeType) or a directory; there is no MetadataReader here */
 	protected boolean typeSupportsMetadata(String mimeType) {
-		return false;
+		return Document.MIME_TYPE_DIR.equals(mimeType);
+	}
+
+	// AOSP counts files at every depth without following symbolic links.
+	static final class TreeMetadata extends SimpleFileVisitor<Path> {
+		long count;
+		long size;
+
+		@Override public FileVisitResult visitFile(Path path, BasicFileAttributes attrs) {
+			count++;
+			size += attrs.size();
+			return FileVisitResult.CONTINUE;
+		}
+
+		@Override public FileVisitResult visitFileFailed(Path path, IOException error) {
+			return FileVisitResult.CONTINUE;
+		}
+	}
+
+	@Override
+	public Bundle getDocumentMetadata(String documentId) throws FileNotFoundException {
+		final File file = getFileForDocId(documentId);
+		if (!file.exists())
+			throw new FileNotFoundException(documentId);
+		if (!file.isDirectory())
+			return null;
+
+		TreeMetadata metadata = new TreeMetadata();
+		try {
+			Files.walkFileTree(file.toPath(), metadata);
+		} catch (IOException e) {
+			Log.e(TAG, "Unable to read document metadata", e);
+			return null;
+		}
+		Bundle result = new Bundle();
+		result.putLong(DocumentsContract.METADATA_TREE_COUNT, metadata.count);
+		result.putLong(DocumentsContract.METADATA_TREE_SIZE, metadata.size);
+		return result;
 	}
 
 	protected final File getFileForDocId(String docId) throws FileNotFoundException {

@@ -225,5 +225,8 @@ public final class UiTranslationManager {
 	 * @hide
 	 */
 	public void onTranslationFinished(boolean activityDestroyed, ActivityId activityId,
-	                                  android.content.ComponentName componentName) {}
+	                                  android.content.ComponentName componentName) {
+		// No service owns a session to finish, but callers must identify the activity.
+		Objects.requireNonNull(activityId);
+	}
 }

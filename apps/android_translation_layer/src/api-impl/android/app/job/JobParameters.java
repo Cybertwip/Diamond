@@ -32,6 +32,7 @@ public class JobParameters implements Parcelable {
 	String[] triggeredContentAuthorities;
 	int stopReason = STOP_REASON_UNDEFINED;
 	String namespace;
+	private boolean overrideDeadlineExpired;
 
 	JobParameters(JobInfo jobInfo, String namespace) {
 		this.jobInfo = jobInfo;
@@ -67,11 +68,14 @@ public class JobParameters implements Parcelable {
 		return jobInfo.isUserInitiated();
 	}
 
-	/* AOSP JobParameters.isOverrideDeadlineExpired(): true when the job was started because its override deadline
-	 * passed before its constraints were met; ATL's JobScheduler starts jobs without waiting for constraints, so
-	 * never for that reason */
+	/* Freeze the result at dispatch. A job that finishes late did not necessarily start late. */
+	void dispatched(long elapsedMillis) {
+		overrideDeadlineExpired = jobInfo.hasLateConstraint() && !jobInfo.isPeriodic()
+		    && elapsedMillis >= jobInfo.getMaxExecutionDelayMillis();
+	}
+
 	public boolean isOverrideDeadlineExpired() {
-		return false;
+		return overrideDeadlineExpired;
 	}
 
 	public boolean isExpeditedJob() {

@@ -48,6 +48,11 @@ final class TextClassificationSession implements TextClassifier {
 	}
 
 	@Override
+	public TextLinks generateLinks(TextLinks.Request request) {
+		return checkDestroyedAndRun(() -> mDelegate.generateLinks(request));
+	}
+
+	@Override
 	public int getMaxGenerateLinksTextLength() {
 		return checkDestroyedAndRun(mDelegate::getMaxGenerateLinksTextLength);
 	}

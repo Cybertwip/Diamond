@@ -63,4 +63,30 @@ public class JobSchedulerTest extends TestCase {
 		assertNotNull(new JobParameters(net, "a").getNetwork());
 		assertEquals("a", new JobParameters(net, "a").getJobNamespace());
 	}
+
+	public void testOverrideDeadlineAndPeriodicWindow() {
+		ComponentName service = new ComponentName("p", "p.S");
+		JobInfo periodic = new JobInfo.Builder(3, service).setPeriodic(1000).build();
+		assertEquals(15 * 60 * 1000L, JobInfo.getMinPeriodMillis());
+		assertEquals(JobInfo.getMinPeriodMillis(), periodic.getIntervalMillis());
+		JobParameters period = new JobParameters(periodic, null);
+		period.dispatched(periodic.getIntervalMillis());
+		assertFalse(period.isOverrideDeadlineExpired());
+
+		JobInfo late = new JobInfo.Builder(4, service).setMinimumLatency(9000)
+		    .setOverrideDeadline(3000).build();
+		assertEquals(3000L, JobScheduler.startDelay(late));
+		JobParameters params = new JobParameters(late, null);
+		params.dispatched(3000);
+		assertTrue(params.isOverrideDeadlineExpired());
+		JobInfo normal = new JobInfo.Builder(5, service).setMinimumLatency(100)
+		    .setOverrideDeadline(3000).build();
+		assertEquals(100L, JobScheduler.startDelay(normal));
+		params = new JobParameters(normal, null);
+		params.dispatched(100);
+		assertFalse(params.isOverrideDeadlineExpired());
+		params = new JobParameters(job(6), null);
+		params.dispatched(123456);
+		assertFalse(params.isOverrideDeadlineExpired());
+	}
 }

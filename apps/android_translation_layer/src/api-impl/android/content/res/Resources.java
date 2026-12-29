@@ -23,7 +23,6 @@ import android.content.pm.ActivityInfo;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.Movie;
 import android.graphics.drawable.Drawable;
-import android.graphics.drawable.Drawable.ConstantState;
 import android.icu.text.PluralRules;
 import android.os.Build;
 import android.os.Bundle;
@@ -107,24 +106,19 @@ public class Resources {
 	/*package*/ final Object mAccessLock = new Object();
 	/*package*/ final Configuration mTmpConfig = new Configuration();
 	/*package*/ TypedValue mTmpValue = new TypedValue();
-	private ThemedResourceCache<Drawable.ConstantState> mDrawableCacheInternal = new ThemedResourceCache<Drawable.ConstantState>() {
+	private static final class DrawableCache extends ThemedResourceCache<Drawable.ConstantState> {
 		@Override
 		protected boolean shouldInvalidateEntry(Drawable.ConstantState entry, int configChanges) {
-			// TODO Auto-generated method stub
-			throw new UnsupportedOperationException("Unimplemented method 'shouldInvalidateEntry'");
+			return Configuration.needNewResources(configChanges, entry.getChangingConfigurations());
 		}
-	};
+	}
+
+	private final ThemedResourceCache<Drawable.ConstantState> mDrawableCacheInternal = new DrawableCache();
 	/*package*/ Object mDrawableCache = Build.VERSION.SDK_INT < 23
 	                                      ? new HashMap<String, LongSparseArray<WeakReference<Drawable.ConstantState>>>(0)
 	                                      : mDrawableCacheInternal;
 	private final ConfigurationBoundResourceCache<ComplexColor> mComplexColorCache = new ConfigurationBoundResourceCache<>(this);
-	/*package*/ final ThemedResourceCache<Drawable.ConstantState> mColorDrawableCache = new ThemedResourceCache<Drawable.ConstantState>() {
-		@Override
-		protected boolean shouldInvalidateEntry(Drawable.ConstantState entry, int configChanges) {
-			// TODO Auto-generated method stub
-			throw new UnsupportedOperationException("Unimplemented method 'shouldInvalidateEntry'");
-		}
-	};
+	/*package*/ final ThemedResourceCache<Drawable.ConstantState> mColorDrawableCache = new DrawableCache();
 	/*package*/ boolean mPreloading;
 
 	/*package*/ TypedArray mCachedStyledAttributes = null;
@@ -258,22 +252,19 @@ public class Resources {
 		//        assets.ensureStringBlocks();
 	}
 
+	public static final int ID_NULL = 0;
+
+	/** The resource that supplied these attributes, or ID_NULL for an unassociated parser. */
+	public static int getAttributeSetSourceResId(AttributeSet set) {
+		return set instanceof XmlBlock.Parser ? ((XmlBlock.Parser)set).mSourceResId : ID_NULL;
+	}
+
 	/**
 	 * Return a global shared Resources object that provides access to only
 	 * system resources (no application resources), and is not configured for
 	 * the current screen (can not use dimension units, does not change based
 	 * on orientation, etc).
 	 */
-	public static final int ID_NULL = 0;
-
-	/**
-	 * ATL: the layout parsers do not record the resource they were opened from, so there is never a source id
-	 * (AOSP: Resources.getAttributeSetSourceResId(), only used for the position in InflateException messages).
-	 */
-	public static int getAttributeSetSourceResId(AttributeSet set) {
-		return ID_NULL;
-	}
-
 	public static Resources getSystem() {
 		Resources ret = mSystem;
 		if (ret != null) {
@@ -1383,8 +1374,10 @@ public class Resources {
 				}
 			}
 
-			mAssets.applyThemeStyle(theme, resid, force);
-			mKey.append(resid, force);
+			synchronized (mAccessLock) {
+				mAssets.applyThemeStyle(theme, resid, force);
+				mKey.append(resid, force);
+			}
 		}
 
 		/**
@@ -1397,8 +1390,10 @@ public class Resources {
 		 * @param other The existing Theme to copy from.
 		 */
 		public void setTo(Theme other) {
-			mAssets.copyTheme(this.theme, other.mAssets, other.theme);
-			mKey.setTo(other.getKey());
+			synchronized (mAccessLock) {
+				mAssets.copyTheme(this.theme, other.mAssets, other.theme);
+				mKey.setTo(other.getKey());
+			}
 		}
 
 		/**
@@ -1642,7 +1637,11 @@ public class Resources {
 
 		private final AssetManager mAssets;
 
-		public void rebase() {}
+		public void rebase() {
+			synchronized (mAccessLock) {
+				mAssets.rebaseTheme(theme, mKey.mResId, mKey.mForce, mKey.mCount);
+			}
+		}
 
 		public Drawable getDrawable(int resId) {
 			return Resources.this.getDrawable(resId, this);
@@ -1913,40 +1912,6 @@ public class Resources {
 		                         mConfiguration.screenWidthDp, mConfiguration.screenHeightDp,
 		                         mConfiguration.screenLayout, mConfiguration.uiMode,
 		                         Build.VERSION.RESOURCES_SDK_INT);
-	}
-
-	private void clearDrawableCacheLocked(
-	    LongSparseArray<WeakReference<ConstantState>> cache,
-	    int configChanges) {
-		/*int N = cache.size();
-		if (DEBUG_CONFIG) {
-			Log.d(TAG, "Cleaning up drawables config changes: 0x"
-			           + Integer.toHexString(configChanges));
-		}
-		for (int i = 0; i < N; i++) {
-			WeakReference<Drawable.ConstantState> ref = cache.valueAt(i);
-			if (ref != null) {
-				Drawable.ConstantState cs = ref.get();
-				if (cs != null) {
-					if (Configuration.needNewResources(
-						configChanges, cs.getChangingConfigurations())) {
-						if (DEBUG_CONFIG) {
-							Log.d(TAG, "FLUSHING #0x"
-							           + Long.toHexString(mDrawableCache.keyAt(i))
-							               + " / " + cs + " with changes: 0x"
-							               + Integer.toHexString(cs.getChangingConfigurations()));
-						}
-						cache.setValueAt(i, null);
-					} else if (DEBUG_CONFIG) {
-						Log.d(TAG, "(Keeping #0x"
-						           + Long.toHexString(cache.keyAt(i))
-						               + " / " + cs + " with changes: 0x"
-						               + Integer.toHexString(cs.getChangingConfigurations())
-						               + ")");
-					}
-				}
-			}
-		}*/
 	}
 
 	/**
@@ -2805,7 +2770,7 @@ public class Resources {
 						if (mCachedXmlBlockIds[i] == id) {
 							//System.out.println("**** REUSING XML BLOCK!  id="
 							//                   + id + ", index=" + i);
-							return mCachedXmlBlocks[i].newParser();
+							return mCachedXmlBlocks[i].newParser(id);
 						}
 					}
 
@@ -2825,7 +2790,7 @@ public class Resources {
 						mCachedXmlBlocks[pos] = block;
 						//System.out.println("**** CACHING NEW XML BLOCK!  id="
 						//                   + id + ", index=" + pos);
-						return block.newParser();
+						return block.newParser(id);
 					}
 				}
 			} catch (Exception e) {

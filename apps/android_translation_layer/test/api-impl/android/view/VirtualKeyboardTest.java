@@ -29,6 +29,18 @@ public class VirtualKeyboardTest extends TestCase {
 		assertEquals('é', KeyCharacterMap.getDeadChar(acute & KeyCharacterMap.COMBINING_ACCENT_MASK, 'e'));
 	}
 
+	public void testLocationMappingRequiresKeyboard() {
+		InputDevice seat = InputDevice.getAtlDevice(0);
+		assertTrue(seat.isFullKeyboard());
+		assertNull(seat.getBluetoothAddress());
+		assertEquals(KeyEvent.KEYCODE_Q, seat.getKeyCodeForKeyLocation(KeyEvent.KEYCODE_Q));
+		assertEquals(KeyEvent.KEYCODE_UNKNOWN, seat.getKeyCodeForKeyLocation(-1));
+		assertEquals(KeyEvent.KEYCODE_UNKNOWN, seat.getKeyCodeForKeyLocation(KeyEvent.getMaxKeyCode() + 1));
+		InputDevice mouse = new InputDevice.Builder().setSources(InputDevice.SOURCE_MOUSE).build();
+		assertNull(mouse.getBluetoothAddress());
+		assertEquals(KeyEvent.KEYCODE_UNKNOWN, mouse.getKeyCodeForKeyLocation(KeyEvent.KEYCODE_Q));
+	}
+
 	public void testSynthesizedInput() {
 		KeyEvent[] keys = map.getEvents("aB!\n".toCharArray());
 		StringBuilder typed = new StringBuilder();

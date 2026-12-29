@@ -2,10 +2,18 @@
 package android.telephony;
 
 import android.Manifest;
+import android.content.Context;
 import android.content.ContextWrapper;
+import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.os.Bundle;
+import android.os.IBinder;
 import android.os.Parcel;
+import android.os.PersistableBundle;
+import android.os.ResultReceiver;
+import android.service.carrier.CarrierIdentifier;
+import android.service.carrier.CarrierService;
 import com.android.internal.telephony.ModemManagerPhone;
 import com.android.internal.telephony.SmsController;
 import java.lang.reflect.Constructor;
@@ -123,6 +131,89 @@ public class TelephonyManagerTest extends TestCase {
 		Field listeners = TelephonyManager.class.getDeclaredField("sPhoneStateListeners");
 		listeners.setAccessible(true);
 		return (Runnable) ((Map<?, ?>) listeners.get(null)).get(observer);
+	}
+
+	public void testCarrierServiceBindingAndNetworkPrivileges() throws Exception {
+		modem(1, 1 << 14);
+		CarrierService service = new CarrierService() {
+			@Override public PersistableBundle onLoadConfig(CarrierIdentifier id) {
+				fail("Missing subscription");
+				return null;
+			}
+			@Override public PersistableBundle onLoadConfig(int subId, CarrierIdentifier id) {
+				if (id == null) throw new IllegalStateException();
+				PersistableBundle response = new PersistableBundle();
+				response.putString("mcc", id.getMcc());
+				response.putInt("sub", subId);
+				return response;
+			}
+		};
+		// A detached service has no registry.
+		service.notifyCarrierNetworkChange(false);
+		service.notifyCarrierNetworkChange(ModemManagerPhone.SUB_ID, false);
+		service.atl_attach_base_context(new ContextWrapper(null) {
+			@Override public Object getSystemService(String name) {
+				assertEquals(Context.TELEPHONY_REGISTRY_SERVICE, name);
+				return new TelephonyRegistryManager(this);
+			}
+		});
+		expectDenied(() -> service.notifyCarrierNetworkChange(true));
+		expectDenied(() -> service.notifyCarrierNetworkChange(ModemManagerPhone.SUB_ID, true));
+		IBinder binder = service.onBind(new Intent(CarrierService.CARRIER_SERVICE_INTERFACE));
+		assertSame(binder, service.onBind(new Intent()));
+		assertEquals("android.service.carrier.ICarrierService", binder.getInterfaceDescriptor());
+		class Result extends ResultReceiver {
+			int status = -1;
+			Bundle response;
+			Result() { super(null); }
+			@Override protected void onReceiveResult(int code, Bundle data) {
+				status = code;
+				response = data;
+			}
+		}
+		for (boolean error : new boolean[] {false, true}) {
+			Result result = new Result();
+			Parcel request = Parcel.obtain();
+			try {
+				request.writeInterfaceToken(binder.getInterfaceDescriptor());
+				request.writeInt(ModemManagerPhone.SLOT_INDEX);
+				request.writeTypedObject(error ? null :
+						new CarrierIdentifier("001", "01", null, null, null, null), 0);
+				request.writeTypedObject(result, 0);
+				assertTrue(binder.transact(IBinder.FIRST_CALL_TRANSACTION, request, null, IBinder.FLAG_ONEWAY));
+				assertEquals(error ? 1 : 0, result.status);
+				if (error) {
+					assertNull(result.response);
+				} else {
+					PersistableBundle config = result.response.getParcelable("config_bundle");
+					assertEquals("001", config.getString("mcc"));
+					assertEquals(ModemManagerPhone.SUB_ID, config.getInt("sub"));
+				}
+			} finally {
+				request.recycle();
+			}
+		}
+	}
+
+	public void testCarrierNetworkChangesRespectSubscriptionAndRemoval() throws Exception {
+		modem(1, 1 << 14);
+		List<Boolean> events = new ArrayList<>();
+		class Observer extends TelephonyCallback implements TelephonyCallback.CarrierNetworkListener {
+			@Override public void onCarrierNetworkChange(boolean active) { events.add(active); }
+		}
+		Observer observer = new Observer();
+		int subId = ModemManagerPhone.SUB_ID;
+		manager.createForSubscriptionId(subId).registerTelephonyCallback(Runnable::run, observer);
+		try {
+			TelephonyManager.notifyCarrierNetworkChange(subId + 1, true);
+			TelephonyManager.notifyCarrierNetworkChange(subId, true);
+			TelephonyManager.notifyCarrierNetworkChange(subId, true);
+			assertEquals(Arrays.asList(false, true), events);
+		} finally {
+			manager.unregisterTelephonyCallback(observer);
+			TelephonyManager.notifyCarrierNetworkChange(subId, false);
+		}
+		assertEquals(Arrays.asList(false, true), events);
 	}
 
 	public void testCallStatePermissionPrecedenceAndScope() throws Exception {

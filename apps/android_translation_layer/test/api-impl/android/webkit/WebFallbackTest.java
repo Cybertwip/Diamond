@@ -192,12 +192,28 @@ public class WebFallbackTest extends TestCase {
 		}
 	}
 
+	public void testFileSchemeCookiesRemainIsolated() {
+		CookieManager.setAcceptFileSchemeCookies(true);
+		assertFalse(CookieManager.allowFileSchemeCookies());
+		CookieManager cookies = CookieManager.getInstance();
+		AtomicReference<Boolean> accepted = new AtomicReference<>();
+		cookies.setCookie("file:///one", "a=1");
+		cookies.setCookie("FILE:///two", "a=2", accepted::set);
+		assertEquals(Boolean.FALSE, accepted.get());
+		assertNull(cookies.getCookie("file:///one"));
+		assertNull(cookies.getCookie("file:///two"));
+		CookieManager.setAcceptFileSchemeCookies(false);
+		assertFalse(CookieManager.allowFileSchemeCookies());
+	}
+
 	public void testLegacyMethodsPreserveThreadAndStorageBoundaries() throws Exception {
 		Context context = ATLLoadedApp.getPrimaryApplication().getApplication();
 		WebViewDatabase database = WebViewDatabase.getInstance(context);
 		WebView view = new WebView(context);
 		try {
 			Runnable[] methods = {
+					view::clearSslPreferences,
+					() -> view.setCertificate(null),
 					() -> view.setMapTrackballToArrowKeys(false),
 					() -> view.savePassword("example.invalid", "user", "sample"),
 					view::clearFormData

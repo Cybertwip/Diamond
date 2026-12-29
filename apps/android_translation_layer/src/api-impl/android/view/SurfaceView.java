@@ -328,7 +328,7 @@ public class SurfaceView extends View {
 	 * widget goes into the same drawing: before the view's own drawing, or after it for a surface above the window */
 	@Override
 	public void draw(android.graphics.Canvas canvas) {
-		boolean surface = canvas instanceof android.atl.GskCanvas;
+		boolean surface = canvas instanceof GskCanvas && !(secure && ((GskCanvas)canvas).offscreen);
 		if (surface && !isAboveParent())
 			native_drawContent(widget, ((android.atl.GskCanvas)canvas).snapshot);
 		super.draw(canvas);
@@ -345,7 +345,15 @@ public class SurfaceView extends View {
 		mRequestedSubLayer = mediaOverlay ? APPLICATION_MEDIA_OVERLAY_SUBLAYER : APPLICATION_MEDIA_SUBLAYER;
 	}
 
-	/* AOSP: keeps the surface out of screenshots and non-secure displays; there are none to keep it from here */
+	// ATL can exclude a layer from its own offscreen drawing and PixelCopy.
+	// GTK does not control the desktop compositor's capture policy.
+	private volatile boolean secure;
+
+	final boolean isSecureSurface() { return secure; }
+
 	public void setSecure(boolean isSecure) {
+		if (secure == isSecure) return;
+		secure = isSecure;
+		invalidate();
 	}
 }

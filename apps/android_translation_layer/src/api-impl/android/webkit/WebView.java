@@ -1376,7 +1376,9 @@ public class WebView extends android.widget.AbsoluteLayout implements ViewGroup.
 
 	/* AOSP WebView.setCertificate() and setMapTrackballToArrowKeys() (deprecated): WebViewChromium does nothing */
 	@Deprecated
-	public void setCertificate(android.net.http.SslCertificate certificate) {}
+	public void setCertificate(android.net.http.SslCertificate certificate) {
+		checkThread();
+	}
 
 	@Deprecated
 	public void setMapTrackballToArrowKeys(boolean setMap) {
@@ -2453,7 +2455,10 @@ public class WebView extends android.widget.AbsoluteLayout implements ViewGroup.
 		native_clearHistory(webkitWidget());
 	}
 
-	public void clearSslPreferences() {}
+	public void clearSslPreferences() {
+		// WebKit has no remembered SSL error overrides to clear.
+		checkThread();
+	}
 
 	/* AOSP WebView.clearCache(): the resource cache, which all WebViews of the app share; the disk cache only
 	 * with includeDiskFiles */

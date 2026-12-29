@@ -82,6 +82,19 @@ public class TelephonyRegistryManager {
         }
     }
 
+    public void notifyCarrierNetworkChange(boolean active) {
+        // ModemManager exposes at most one active subscription.
+        notifyCarrierNetworkChange(SubscriptionManager.getDefaultSubscriptionId(), active);
+    }
+
+    public void notifyCarrierNetworkChange(int subId, boolean active) {
+        if (!SubscriptionManager.isUsableSubIdValue(subId)
+                || !TelephonyManager.getDefault().createForSubscriptionId(subId).hasCarrierPrivileges()) {
+            throw new SecurityException("notifyCarrierNetworkChange without carrier privilege on subId " + subId);
+        }
+        TelephonyManager.notifyCarrierNetworkChange(subId, active);
+    }
+
     public void notifySatelliteStateChanged(boolean isEnabled) {
         for (Map.Entry<SatelliteStateChangeListener, Executor> e : sSatelliteStateChangeListeners.entrySet()) {
             SatelliteStateChangeListener listener = e.getKey();

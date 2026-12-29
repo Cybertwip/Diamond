@@ -54,6 +54,7 @@ public class NfcFallbackTest extends TestCase {
 		cards.registerNfcEventCallback(first, one);
 		cards.registerNfcEventCallback(first, two);
 		cards.registerNfcEventCallback(second, one);
+		one.onOffHostAidSelected("A000000001", "eSE1");
 		assertEquals(2, clients.size());
 		assertSame(second, clients.get(one));
 		assertSame(first, clients.get(two));
@@ -72,6 +73,12 @@ public class NfcFallbackTest extends TestCase {
 		assertFalse(cards.isDefaultServiceForCategory(service, category));
 		assertFalse(cards.isDefaultServiceForAid(service, aid));
 		assertFalse(cards.setShouldDefaultToObserveModeForService(service, true));
+		for (boolean enable : new boolean[] {true, false}) {
+			cards.setRequireDeviceScreenOnForService(service, enable);
+			cards.setRequireDeviceUnlockForService(service, enable);
+			assertFalse(cards.isDeviceScreenOnRequiredForService(service));
+			assertFalse(cards.isDeviceUnlockRequiredForService(service));
+		}
 		assertFalse(cards.supportsAidPrefixRegistration());
 		assertFalse(cards.isEuiccSupported());
 		assertEquals(-1, cards.getDefaultNfcSubscriptionId());

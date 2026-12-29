@@ -17,6 +17,16 @@ public class ConnectivityTest extends TestCase {
 	private Source source;
 	private ConnectivityManager.Tracker tracker;
 
+	public void testUnmanagedNetworkPowerState() {
+		ConnectivityManager manager = new ConnectivityManager();
+		ConnectivityManager.OnNetworkActiveListener listener = () -> fail("Unexpected radio transition");
+		manager.addDefaultNetworkActiveListener(listener);
+		assertTrue(manager.isDefaultNetworkActive());
+		manager.removeDefaultNetworkActiveListener(listener);
+		try { manager.removeDefaultNetworkActiveListener(listener); fail(); }
+		catch (IllegalArgumentException expected) {}
+	}
+
 	private static void await(CountDownLatch done) {
 		try {
 			assertTrue("timed out waiting for callback", done.await(5, TimeUnit.SECONDS));

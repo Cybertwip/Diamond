@@ -10,6 +10,10 @@ import android.database.Cursor;
 import android.net.Uri;
 
 public class SearchManager {
+	private final Context context;
+
+	public SearchManager() { this(null); }
+	SearchManager(Context context) { this.context = context; }
 
 	/* AOSP SearchManager's keys and suggestion columns that SearchView and SuggestionsAdapter use */
 	public final static String QUERY = "query";
@@ -86,6 +90,16 @@ public class SearchManager {
 		return context.getContentResolver().query(uri, null, selection, selArgs, null);
 	}
 
-	/* AOSP SearchManager.launchAssist(): returns when the search service (mService) is missing, as it is here */
-	public void launchAssist(android.os.Bundle args) {}
+	/* Use the same selected-assistant and foreground checks as an activity request. */
+	public void launchAssist(android.os.Bundle args) {
+		Integer task = ActivityManager.records.currentId();
+		if (task == null) return;
+		Activity top = ActivityManager.records.top(task);
+		String caller = context == null ? ActivityThread.currentPackageName() : context.getPackageName();
+		android.os.Bundle copy = args == null ? null : new android.os.Bundle(args);
+		if (top != null) top.runOnUiThread(() -> {
+			if (ActivityManager.records.top(task) == top && caller.equals(top.getPackageName()))
+				top.showAssist(copy);
+		});
+	}
 }

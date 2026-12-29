@@ -38,6 +38,8 @@ public class SurfaceFramesTest extends TestCase {
 
 	public void testQueuedFrameObserver() {
 		RootSurfaceControl root = new RootSurfaceControl();
+		assertNull(root.buildReparentTransaction(view.getSurfaceControl()));
+		assertEquals(Surface.ROTATION_0, root.getBufferTransformHint());
 		java.util.ArrayList<Runnable> queue = new java.util.ArrayList<>();
 		java.util.ArrayList<SurfaceControl.JankData> frames = new java.util.ArrayList<>();
 		SurfaceControl.OnJankDataListenerRegistration registration = root.registerOnJankDataListener(queue::add, frames::addAll);
@@ -51,6 +53,46 @@ public class SurfaceFramesTest extends TestCase {
 		registration.release();
 		queue.remove(0).run();
 		assertEquals(2, frames.size());
+	}
+
+	public void testDefaultFrameRegistrationWithoutProducer() {
+		AttachedSurfaceControl sink = new AttachedSurfaceControl() {
+			public SurfaceControl.Transaction buildReparentTransaction(SurfaceControl child) { return null; }
+			public boolean applyTransactionOnDraw(SurfaceControl.Transaction t) { return false; }
+		};
+		SurfaceControl.OnJankDataListenerRegistration registration =
+				sink.registerOnJankDataListener(r -> fail(), frames -> fail());
+		assertSame(SurfaceControl.OnJankDataListenerRegistration.NONE, registration);
+		registration.flush();
+		registration.removeAfter(0);
+		registration.release();
+	}
+
+	@SuppressWarnings("deprecation")
+	public void testSecureSurfaceCannotBeCopied() {
+		Surface surface = holder.getSurface();
+		holder.setType(SurfaceHolder.SURFACE_TYPE_PUSH_BUFFERS);
+		assertSame(surface, holder.getSurface());
+		assertEquals(new Rect(0, 0, 160, 96), holder.getSurfaceFrame());
+		PixelCopy.Request request = PixelCopy.Request.Builder.ofSurface(view).build();
+		int[] status = {-1};
+		request.request(Runnable::run, result -> status[0] = result.getStatus());
+		assertEquals(PixelCopy.ERROR_SOURCE_NO_DATA, status[0]);
+		view.setSecure(true);
+		request.request(Runnable::run, result -> status[0] = result.getStatus());
+		assertEquals(PixelCopy.ERROR_SOURCE_INVALID, status[0]);
+		Canvas frame = holder.lockHardwareCanvas();
+		try {
+			assertTrue(frame.isHardwareAccelerated());
+			int saves = frame.getSaveCount();
+			view.onDraw(frame);
+			assertEquals(saves, frame.getSaveCount());
+		} finally {
+			holder.unlockCanvasAndPost(frame);
+		}
+		view.setSecure(false);
+		request.request(Runnable::run, result -> status[0] = result.getStatus());
+		assertEquals(PixelCopy.ERROR_SOURCE_NO_DATA, status[0]);
 	}
 
 	public void testBufferSizeAndSinglePost() {

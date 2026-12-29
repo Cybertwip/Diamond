@@ -90,6 +90,36 @@ public class AppOpsManagerTest extends TestCase {
 		assertEquals(1, modes.size());
 	}
 
+	public void testBackgroundRestrictionUsesCallingPackageAndCurrentMode() {
+		int[] mode = { MODE_ALLOWED };
+		AppOpsManager ops = new AppOpsManager() {
+			@Override public int unsafeCheckOpNoThrow(String op, int who, String name) {
+				assertEquals(OPSTR_RUN_ANY_IN_BACKGROUND, op);
+				assertEquals(uid, who);
+				assertEquals(pkg, name);
+				return mode[0];
+			}
+		};
+		ApplicationInfo info = new ApplicationInfo();
+		info.uid = uid;
+		info.packageName = pkg;
+		ActivityManager activity = new ActivityManager(new ContextWrapper(null) {
+			@Override public ApplicationInfo getApplicationInfo() { return info; }
+			@Override public String getPackageName() { return pkg; }
+			@Override public String getSystemServiceName(Class<?> type) {
+				return type == AppOpsManager.class ? APP_OPS_SERVICE : null;
+			}
+			@Override public Object getSystemService(String name) {
+				return APP_OPS_SERVICE.equals(name) ? ops : null;
+			}
+		});
+		assertFalse(activity.isBackgroundRestricted());
+		mode[0] = MODE_IGNORED;
+		assertTrue(activity.isBackgroundRestricted());
+		mode[0] = MODE_DEFAULT;
+		assertFalse(activity.isBackgroundRestricted());
+	}
+
 	public void testNestedStartsAndIndependentTags() {
 		ArrayList<Boolean> changes = new ArrayList<>();
 		OnOpActiveChangedListener listener = (op, u, name, active) -> {

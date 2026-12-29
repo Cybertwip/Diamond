@@ -16,9 +16,11 @@ import android.graphics.Color;
 import android.graphics.ColorFilter;
 import android.graphics.Insets;
 import android.graphics.Outline;
+import android.graphics.Paint;
 import android.graphics.PixelFormat;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
+import android.graphics.PorterDuffXfermode;
 import android.graphics.Rect;
 import android.graphics.Region;
 import android.graphics.Xfermode;
@@ -45,6 +47,9 @@ public class Drawable {
 
 	private Rect mBounds = new Rect();
 	private int[] mStateSet = new int[0];
+	private int mAlpha = 255;
+	private ColorFilter mColorFilter;
+	private Paint mTintPaint;
 	public long paintable;
 
 	private Callback callback = null;
@@ -124,11 +129,24 @@ public class Drawable {
 
 	@Export
 	public void draw(Canvas canvas) {
-		if (canvas instanceof GskCanvas) {
-			if (mBounds.left != 0 || mBounds.top != 0)
-				canvas.translate(mBounds.left, mBounds.top);
-			native_draw(paintable, ((GskCanvas)canvas).snapshot, mBounds.width(), mBounds.height());
-			if (mBounds.left != 0 || mBounds.top != 0)
+		if (paintable == 0 || !(canvas instanceof GskCanvas) || mAlpha == 0 || mBounds.isEmpty())
+			return;
+		GskCanvas gsk = (GskCanvas)canvas;
+		boolean layer = mAlpha != 255 || mTintPaint != null;
+		if (layer)
+			canvas.saveLayerAlpha(mBounds.left, mBounds.top, mBounds.right, mBounds.bottom, mAlpha);
+		boolean translate = mBounds.left != 0 || mBounds.top != 0;
+		if (translate)
+			canvas.translate(mBounds.left, mBounds.top);
+		try {
+			native_draw(paintable, gsk.snapshot, mBounds.width(), mBounds.height());
+			// Older GTK versions cannot isolate the tint from the rest of the window.
+			if (mTintPaint != null && gsk.restoresLayer())
+				canvas.drawRect(0, 0, mBounds.width(), mBounds.height(), mTintPaint);
+		} finally {
+			if (layer)
+				canvas.restore();
+			else if (translate)
 				canvas.translate(-mBounds.left, -mBounds.top);
 		}
 	}
@@ -154,7 +172,8 @@ public class Drawable {
 	}
 
 	public void invalidateSelf() {
-		native_invalidate(paintable);
+		if (paintable != 0)
+			native_invalidate(paintable);
 
 		/* this shouldn't ever be needed with Gtk, but let's play it safe for now */
 		if (this.callback != null) {
@@ -260,9 +279,34 @@ public class Drawable {
 	public void setColorFilter(int color, PorterDuff.Mode mode) {
 		setColorFilter(new PorterDuffColorFilter(color, mode));
 	}
-	public void setColorFilter(ColorFilter filter) {}
 
-	public ColorFilter getColorFilter() { return null; }
+	/* In ATL the base Drawable can wrap a native GdkPaintable. Tint it by
+	 * compositing the colour into its own layer with the supported operators. */
+	public void setColorFilter(ColorFilter filter) {
+		if (mColorFilter == filter)
+			return;
+		mColorFilter = filter;
+		PorterDuff.Mode mode = null;
+		int color = 0;
+		if (filter instanceof PorterDuffColorFilter) {
+			mode = ((PorterDuffColorFilter)filter).getMode();
+			color = ((PorterDuffColorFilter)filter).getColor();
+		} else if (filter instanceof BlendModeColorFilter) {
+			mode = BlendMode.blendModeToPorterDuffMode(((BlendModeColorFilter)filter).getMode());
+			color = ((BlendModeColorFilter)filter).getColor();
+		}
+		if (mode != null && mode.nativeInt <= PorterDuff.Mode.XOR.nativeInt) {
+			if (mTintPaint == null)
+				mTintPaint = new Paint();
+			mTintPaint.setColor(color);
+			mTintPaint.setXfermode(new PorterDuffXfermode(mode));
+		} else {
+			mTintPaint = null;
+		}
+		invalidateSelf();
+	}
+
+	public ColorFilter getColorFilter() { return mColorFilter; }
 
 	public Drawable mutate() {
 		return this;
@@ -593,15 +637,21 @@ public class Drawable {
 		return false;
 	}
 
-	public void setAlpha(int alpha) {}
+	public void setAlpha(int alpha) {
+		alpha = Math.max(0, Math.min(alpha, 255));
+		if (mAlpha != alpha) {
+			mAlpha = alpha;
+			invalidateSelf();
+		}
+	}
 
 	public int getAlpha() {
-		return 0xFF;
+		return mAlpha;
 	}
 
 	/* AOSP has no default; subclasses that know better override it */
 	public int getOpacity() {
-		return PixelFormat.TRANSLUCENT;
+		return getAlpha() == 0 ? PixelFormat.TRANSPARENT : PixelFormat.TRANSLUCENT;
 	}
 
 	/* AOSP Drawable.resolveOpacity */

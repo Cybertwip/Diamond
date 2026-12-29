@@ -6,10 +6,16 @@
 
 // Bionic standard stream support pre-M Android
 // Post-M it's saner and they point to stdin/stdout/stderr symbols instead
-const struct bionic___sFILE bionic___sF[3] = {
+// Legacy inline getc/putc decrement the buffer counters even for __sF.
+struct bionic___sFILE bionic___sF[3] = {
+#if BIONIC_ARM_STDIO
+    {{[14] = 0}}, {{[14] = 1}}, {{[14] = 2}}
+#else
     {{'s', 't', 'd', 'i', 'n'}},
     {{'s', 't', 'd', 'o', 'u', 't'}},
-    {{'s', 't', 'd', 'e', 'r', 'r'}}};
+    {{'s', 't', 'd', 'e', 'r', 'r'}}
+#endif
+};
 
 // these only exist in bionic AFAICT
 
@@ -42,7 +48,121 @@ int bionic_putc(int ch, FILE *f)
 	return putc(ch, bionic_file_to_glibc_file(f));
 }
 
-#ifdef __GLIBC__
+#if BIONIC_ARM_STDIO
+#include <errno.h>
+#include <limits.h>
+#include <stdlib.h>
+
+static void init_stream(struct guest_stream *guest, FILE *host)
+{
+	int fd = fileno(host);
+	*guest = (struct guest_stream){.cursor = guest, .fd = fd <= SHRT_MAX ? fd : -1, .host = host};
+}
+
+FILE *bionic_wrap_file(FILE *host)
+{
+	if (!host)
+		return NULL;
+	struct guest_stream *guest = malloc(sizeof(*guest));
+	if (!guest) {
+		fclose(host);
+		errno = ENOMEM;
+		return NULL;
+	}
+	init_stream(guest, host);
+	return (FILE *)(void *)guest;
+}
+
+FILE *bionic_fdopen(int fd, const char *mode)
+{
+	/* A failed fdopen must leave ownership of the descriptor with the caller. */
+	struct guest_stream *guest = malloc(sizeof(*guest));
+	if (!guest)
+		return NULL;
+	FILE *host = fdopen(fd, mode);
+	if (!host) {
+		free(guest);
+		return NULL;
+	}
+	init_stream(guest, host);
+	return (FILE *)(void *)guest;
+}
+
+FILE *bionic_tmpfile(void) { return bionic_wrap_file(tmpfile()); }
+FILE *bionic_tmpfile64(void) { return bionic_wrap_file(tmpfile64()); }
+
+int bionic_close_file(FILE *stream)
+{
+	struct guest_stream *guest = bionic_guest_stream(stream);
+	int result = fclose(bionic_file_to_glibc_file(stream));
+	free(guest);
+	return result;
+}
+
+FILE *bionic_reopen_file(const char *path, const char *mode, FILE *stream, int large)
+{
+	struct guest_stream *guest = bionic_guest_stream(stream);
+	FILE *host = bionic_file_to_glibc_file(stream);
+	FILE *result = large ? freopen64(path, mode, host) : freopen(path, mode, host);
+	if (!result) {
+		free(guest);
+		return NULL;
+	}
+	if (guest)
+		init_stream(guest, result);
+	return stream;
+}
+
+FILE *bionic_freopen64(const char *path, const char *mode, FILE *f)
+{
+	return bionic_reopen_file(path, mode, f, 1);
+}
+
+off_t bionic_ftello(FILE *f) { return ftello(bionic_file_to_glibc_file(f)); }
+off64_t bionic_ftello64(FILE *f) { return ftello64(bionic_file_to_glibc_file(f)); }
+int bionic_fseeko(FILE *f, off_t off, int whence) { return fseeko(bionic_file_to_glibc_file(f), off, whence); }
+int bionic_fseeko64(FILE *f, off64_t off, int whence) { return fseeko64(bionic_file_to_glibc_file(f), off, whence); }
+
+/* Unlike glibc's fpos_t, bionic's positions have no multibyte state. */
+int bionic_fgetpos(FILE *f, off_t *pos)
+{
+	off_t offset = bionic_ftello(f);
+	if (offset == (off_t)-1)
+		return -1;
+	*pos = offset;
+	return 0;
+}
+
+int bionic_fgetpos64(FILE *f, off64_t *pos)
+{
+	off64_t offset = bionic_ftello64(f);
+	if (offset == (off64_t)-1)
+		return -1;
+	*pos = offset;
+	return 0;
+}
+
+int bionic_fsetpos(FILE *f, const off_t *pos) { return bionic_fseeko(f, *pos, SEEK_SET); }
+int bionic_fsetpos64(FILE *f, const off64_t *pos) { return bionic_fseeko64(f, *pos, SEEK_SET); }
+
+int bionic_fscanf(FILE *f, const char *fmt, ...)
+{
+	va_list args;
+	va_start(args, fmt);
+	int result = vfscanf(bionic_file_to_glibc_file(f), fmt, args);
+	va_end(args);
+	return result;
+}
+
+int bionic_fwprintf(FILE *f, const wchar_t *fmt, ...)
+{
+	va_list args;
+	va_start(args, fmt);
+	int result = vfwprintf(bionic_file_to_glibc_file(f), fmt, args);
+	va_end(args);
+	return result;
+}
+#elif defined(__GLIBC__)
 
 // Pre-M code (e.g. libvlc) passes &__sF[n] to the stdio functions. glibc reads the FILE structure itself before
 // any vtable call (fputc() checks the write buffer and calls __overflow(), which aborts with "invalid stdio
@@ -75,6 +195,9 @@ void bionic_funlockfile(FILE *f) { funlockfile(bionic_file_to_glibc_file(f)); }
 int bionic_setvbuf(FILE *f, char *buf, int mode, size_t size) { return setvbuf(bionic_file_to_glibc_file(f), buf, mode, size); }
 void bionic_setbuf(FILE *f, char *buf) { setbuf(bionic_file_to_glibc_file(f), buf); }
 
+#endif
+
+#ifdef __GLIBC__
 // Wrapping internal glibc VTABLE functions to handle bionic's pre-M crap
 // We define __real_IO_file_xsputn in libc.c so linker will link our library,
 // it's not used however for anything.

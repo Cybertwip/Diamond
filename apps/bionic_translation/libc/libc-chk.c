@@ -14,6 +14,7 @@
 #include <fcntl.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include "libc-stdio.h"
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -121,7 +122,7 @@ char *bionic___fgets_chk(char *dest, int supplied_size, FILE* stream, size_t des
 		fprintf(stderr, "fgets: prevented write past end of buffer");
 		abort();
 	}
-	return fgets(dest, supplied_size, stream);
+	return fgets(dest, supplied_size, bionic_file_to_glibc_file(stream));
 }
 
 /* these don't exist in glibc either, which also means that by definition their ABI is not copied from glibc */
@@ -141,12 +142,21 @@ void bionic___FD_SET_chk(int fd, fd_set *set)
 	FD_SET(fd, set);
 }
 
+size_t bionic___fread_chk(void *__restrict buf, size_t size, size_t count, FILE *__restrict stream, size_t buf_size)
+{
+	if (size != 0 && count > buf_size / size) {
+		fprintf(stderr, "fread: prevented write past end of buffer");
+		abort();
+	}
+	return fread(buf, size, count, bionic_file_to_glibc_file(stream));
+}
+
 size_t bionic___fwrite_chk(const void *__restrict buf, size_t size, size_t count, FILE *__restrict stream, size_t buf_size)
 {
 	size_t total;
 	if (__builtin_expect(__builtin_mul_overflow(size, count, &total), 0)) {
 		// overflow: trigger the error path in fwrite
-		return fwrite(buf, size, count, stream);
+		return fwrite(buf, size, count, bionic_file_to_glibc_file(stream));
 	}
 
 	if (__builtin_expect(total > buf_size, 0)) {
@@ -154,7 +164,7 @@ size_t bionic___fwrite_chk(const void *__restrict buf, size_t size, size_t count
 		abort();
 	}
 
-	return fwrite(buf, size, count, stream);
+	return fwrite(buf, size, count, bionic_file_to_glibc_file(stream));
 }
 
 size_t bionic___strlen_chk(const char *s, size_t s_len)

@@ -572,6 +572,18 @@ public final class AssetManager implements AutoCloseable {
 		}
 	}
 
+	// Replay against the current configuration without exposing a partially rebuilt theme.
+	/*package*/ final synchronized void rebaseTheme(long theme, int[] styles, boolean[] force, int count) {
+		long updated = newTheme();
+		try {
+			for (int i = 0; i < count; i++)
+				applyThemeStyle(updated, styles[i], force[i]);
+			copyTheme(theme, this, updated);
+		} finally {
+			deleteTheme(updated);
+		}
+	}
+
 	/*package*/ final void releaseTheme(long theme) {
 		synchronized (this) {
 			// deleteTheme(theme);

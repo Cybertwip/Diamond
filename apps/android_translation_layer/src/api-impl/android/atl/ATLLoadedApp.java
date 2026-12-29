@@ -254,9 +254,11 @@ public final class ATLLoadedApp {
 		}
 		final int pathsIndex = classLoaderPath.indexOf(':');
 		try {
-			return primary_application = loadFromPath(
+			ATLLoadedApp app = loadFromPath(
 				   pathsIndex == -1 ? classLoaderPath : classLoaderPath.substring(0, pathsIndex),
 				   nativePath, classLoaderPath);
+			android.security.NetworkSecurityPolicy.install(app);
+			return primary_application = app;
 		} catch (IOException e) {
 			// Failing to get the primary application should always be an error
 			throw new Error("Failed to parse primary application", e);

@@ -8,7 +8,8 @@ public class AudioRecord implements AudioRouting, MicrophoneDirection, AudioReco
 	public static final int ERROR_BAD_VALUE = -2;
 	public static final int ERROR_INVALID_OPERATION = -3;
 
-	private long pcm_handle;
+	private volatile long pcm_handle;
+	private final Object readLock = new Object();
 	private int channels; // set by native constructor
 	private int recordingState = RECORDSTATE_STOPPED;
 	private int sampleRateInHz;
@@ -321,7 +322,8 @@ public class AudioRecord implements AudioRouting, MicrophoneDirection, AudioReco
 			case AudioFormat.ENCODING_PCM_FLOAT: bytesPerSample = 4; break;
 			default: bytesPerSample = 2; break;
 		}
-		return mBufferSizeInBytes / (getChannelCount() * bytesPerSample);
+		int count = getChannelCount();
+		return count > 0 ? mBufferSizeInBytes / (count * bytesPerSample) : 0;
 	}
 
 	/* API 24, AOSP AudioRecord.getTimestamp(): argument check as AOSP; ATL's capture path reports no
@@ -463,9 +465,13 @@ public class AudioRecord implements AudioRouting, MicrophoneDirection, AudioReco
 
 	/* reads whole frames of 16-bit samples from the capture device */
 	private int readShorts(short[] audioData, int offsetInShorts, int sizeInShorts) {
-		if (pcm_handle == 0)
-			return ERROR_INVALID_OPERATION;
-		int read = native_read(pcm_handle, audioData, offsetInShorts, sizeInShorts / channels) * channels;
+		int read;
+		synchronized (readLock) {
+			long handle = pcm_handle;
+			if (handle == 0)
+				return ERROR_INVALID_OPERATION;
+			read = native_read(handle, audioData, offsetInShorts, sizeInShorts / channels) * channels;
+		}
 		if (read > 0)
 			framesRead(read / channels);
 		return read;
@@ -604,9 +610,15 @@ public class AudioRecord implements AudioRouting, MicrophoneDirection, AudioReco
 
 	public synchronized void release() {
 		endDuration();
-		if (pcm_handle != 0)
-			native_release(pcm_handle);
+		long handle = pcm_handle;
 		pcm_handle = 0;
+		if (handle != 0) {
+			// Wake any blocking capture and keep its handle alive until readi returns.
+			native_stop(handle);
+			synchronized (readLock) {
+				native_release(handle);
+			}
+		}
 		recordingState = RECORDSTATE_STOPPED;
 		monitor.release();
 		routes.release();
@@ -670,7 +682,10 @@ public class AudioRecord implements AudioRouting, MicrophoneDirection, AudioReco
 			}
 			if (mAudioPlaybackCaptureConfiguration != null) // AOSP buildAudioPlaybackCaptureRecord(): an audio policy of the projection; none exists on ATL
 				throw new UnsupportedOperationException("audio playback capture is not provided");
-			AudioRecord record = new AudioRecord(audioSource, audioFormat.sampleRate, audioFormat.channelMask, audioFormat.encoding,
+			AudioFormat format = audioFormat != null ? audioFormat : new AudioFormat.Builder().build();
+			AudioRecord record = new AudioRecord(audioSource, format.sampleRate != 0 ? format.sampleRate : 44100,
+			                                     format.channelMask != 0 ? format.channelMask : AudioFormat.CHANNEL_IN_MONO,
+			                                     format.encoding != 0 ? format.encoding : AudioFormat.ENCODING_PCM_16BIT,
 			                                     mBufferSizeInBytes != 0 ? mBufferSizeInBytes : 32768);
 			record.mPrivacySensitive = mPrivacySensitive == 1;
 			return record;

@@ -3,7 +3,12 @@ package android.net.wifi;
 import android.content.ContextWrapper;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.net.MacAddress;
+import android.net.wifi.p2p.WifiP2pConfig;
+import android.net.wifi.p2p.WifiP2pDevice;
 import android.net.wifi.p2p.WifiP2pManager;
+import android.net.wifi.util.BuildProperties;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Looper;
 import java.util.Arrays;
@@ -40,6 +45,50 @@ public class WifiStateTest extends TestCase {
         if (library != null) System.load(library);
         if (Looper.getMainLooper() == null) Looper.prepareMainLooper();
         return new Caller();
+    }
+
+    public void testBuildPropertiesReflectRuntime() {
+        caller();
+        BuildProperties props = BuildProperties.getInstance();
+        assertSame(props, BuildProperties.getInstance());
+        assertEquals(Build.TYPE.equals("eng"), props.isEngBuild());
+        assertEquals(Build.TYPE.equals("userdebug"), props.isUserdebugBuild());
+        assertEquals(Build.TYPE.equals("user"), props.isUserBuild());
+    }
+
+    public void testPreferredChannelLimit() {
+        WifiManager wifi = new WifiManager(caller());
+        int[] channels = {2412, 2417, 2422, 2427, 2432};
+        assertEquals(channels.length, wifi.getMaxNumberOfChannelsPerNetworkSpecifierRequest());
+        WifiNetworkSpecifier.Builder builder = new WifiNetworkSpecifier.Builder().setSsid("test");
+        assertSame(builder, builder.setPreferredChannelsFrequenciesMhz(channels));
+        try {
+            builder.setPreferredChannelsFrequenciesMhz(new int[]{2412, 2417, 2422, 2427, 2432, 2437});
+            fail();
+        } catch (IllegalArgumentException expected) {}
+        assertTrue(Arrays.equals(channels, builder.build().getPreferredChannelFrequenciesMhz()));
+    }
+
+    public void testP2pChannelClosureAndOptionalCallback() throws Exception {
+        caller();
+        WifiP2pManager manager = new WifiP2pManager();
+        // No physical P2P backend is available to hand out a channel.
+        java.lang.reflect.Constructor<WifiP2pManager.Channel> ctor =
+            WifiP2pManager.Channel.class.getDeclaredConstructor();
+        ctor.setAccessible(true);
+        WifiP2pManager.Channel channel = ctor.newInstance();
+        manager.discoverPeers(channel, null);
+        channel.close();
+        channel.close();
+        try { manager.discoverPeers(channel, null); fail(); }
+        catch (IllegalStateException expected) {}
+        WifiP2pManager.ExternalApproverRequestListener legacy = new WifiP2pManager.ExternalApproverRequestListener() {
+            public void onAttached(MacAddress address) { fail(); }
+            public void onDetached(MacAddress address, int reason) { fail(); }
+            public void onConnectionRequested(int type, WifiP2pConfig config, WifiP2pDevice device) { fail(); }
+            public void onPinGenerated(MacAddress address, String pin) { fail(); }
+        };
+        legacy.onPasswordGenerated(MacAddress.fromString("02:00:00:00:00:01"), "example");
     }
 
     public void testRadioFeaturesRequireBackendSupport() {

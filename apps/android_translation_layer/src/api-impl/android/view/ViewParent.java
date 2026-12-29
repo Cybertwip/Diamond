@@ -7,6 +7,11 @@ public interface ViewParent {
 
 	public void requestDisallowInterceptTouchEvent(boolean disallowIntercept);
 
+	default void onDescendantUnbufferedRequested() {
+		ViewParent parent = getParent();
+		if (parent != null) parent.onDescendantUnbufferedRequested();
+	}
+
 	public abstract boolean onStartNestedScroll(View child, View target, int nestedScrollAxes);
 
 	public boolean onNestedPreFling(View target, float velocityX, float velocityY);

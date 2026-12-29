@@ -27,7 +27,9 @@ import java.security.cert.Certificate;
 import java.security.cert.CertificateEncodingException;
 import java.security.cert.CertificateException;
 import java.security.cert.CertificateFactory;
-import java.util.Arrays;
+import java.util.Set;
+import java.util.TreeSet;
+import java.nio.file.LinkOption;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.Date;
@@ -47,9 +49,17 @@ public class AndroidKeyStore extends KeyStoreSpi {
 		return ATLLoadedApp.getPrimaryApplication().getApplication().getPackageName();
 	}
 
+	private static File directory() {
+		return new File(ATLLoadedApp.getPrimaryApplication().getApplication().getDataDir(), "keystore");
+	}
+
+	private static String filename(String alias) {
+		// The empty string must never resolve to the keystore directory.
+		return alias.isEmpty() ? ".empty" : Base64.getUrlEncoder().withoutPadding().encodeToString(alias.getBytes(StandardCharsets.UTF_8));
+	}
+
 	private static File keyFile(String alias) {
-		File dir = new File(ATLLoadedApp.getPrimaryApplication().getApplication().getDataDir(), "keystore");
-		return new File(dir, Base64.getUrlEncoder().withoutPadding().encodeToString(alias.getBytes(StandardCharsets.UTF_8)));
+		return new File(directory(), filename(alias));
 	}
 
 	/* the entry's certificate, beside the key; base64url has no '.', so this cannot be another alias's key file */
@@ -84,21 +94,26 @@ public class AndroidKeyStore extends KeyStoreSpi {
 	}
 
 	private static void writeFile(File file, byte[] data) throws IOException {
-		File tmp = new File(file.getPath() + ".tmp");
-		file.getParentFile().mkdirs();
-		Files.write(tmp.toPath(), data);
-		Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+		Files.createDirectories(file.getParentFile().toPath());
+		java.nio.file.Path tmp = Files.createTempFile(file.getParentFile().toPath(), "entry", ".tmp");
+		try {
+			Files.write(tmp, data);
+			Files.move(tmp, file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+		} finally {
+			Files.deleteIfExists(tmp);
+		}
 	}
 
 	@Override
 	public Key engineGetKey(String alias, char[] password) throws NoSuchAlgorithmException, UnrecoverableKeyException {
-		Slog.i(TAG, "engineGetKey alias=" + alias + " password=" + Arrays.toString(password));
-
 		byte[] data = readKey(alias);
 		if (data == null)
 			return null;
 		ByteBuffer buffer = ByteBuffer.wrap(data);
-		byte[] algorithmBytes = new byte[buffer.getInt()];
+		int size = buffer.remaining() < 4 ? 0 : buffer.getInt();
+		if (size <= 0 || size >= buffer.remaining())
+			throw new UnrecoverableKeyException("Invalid key entry");
+		byte[] algorithmBytes = new byte[size];
 		buffer.get(algorithmBytes);
 		byte[] keyBytes = new byte[buffer.remaining()];
 		buffer.get(keyBytes);
@@ -122,7 +137,7 @@ public class AndroidKeyStore extends KeyStoreSpi {
 	@Override
 	public Certificate[] engineGetCertificateChain(String alias) {
 		// like AndroidKeyStoreSpi: the leaf certificate, or null for an entry without one
-		Certificate leaf = engineGetCertificate(alias);
+		Certificate leaf = engineIsKeyEntry(alias) ? engineGetCertificate(alias) : null;
 		return leaf != null ? new Certificate[] {leaf} : null;
 	}
 
@@ -141,8 +156,10 @@ public class AndroidKeyStore extends KeyStoreSpi {
 
 	@Override
 	public Date engineGetCreationDate(String alias) {
-		// TODO Auto-generated method stub
-		throw new UnsupportedOperationException("Unimplemented method 'engineGetCreationDate'");
+		File file = keyFile(alias);
+		if (!file.isFile() && !engineIsKeyEntry(alias))
+			file = certificateFile(alias);
+		return file.isFile() ? new Date(file.lastModified()) : null;
 	}
 
 	@Override
@@ -162,6 +179,8 @@ public class AndroidKeyStore extends KeyStoreSpi {
 		}
 		byte[] algorithm = key.getAlgorithm().getBytes(StandardCharsets.UTF_8);
 		byte[] encoded = key.getEncoded();
+		if (encoded == null || encoded.length == 0)
+			throw new KeyStoreException("No encoded key material");
 		ByteBuffer buffer = ByteBuffer.allocate(4 + algorithm.length + encoded.length);
 		buffer.putInt(algorithm.length);
 		buffer.put(algorithm);
@@ -184,6 +203,12 @@ public class AndroidKeyStore extends KeyStoreSpi {
 		if (entry == null) {
 			throw new KeyStoreException("entry == null");
 		}
+		if (entry instanceof java.security.KeyStore.TrustedCertificateEntry) {
+			if (param != null)
+				throw new KeyStoreException("Trusted certificates do not support protection parameters");
+			engineSetCertificateEntry(alias, ((java.security.KeyStore.TrustedCertificateEntry)entry).getTrustedCertificate());
+			return;
+		}
 		if (param != null && !(param instanceof KeyProtection)) {
 			throw new KeyStoreException("Unsupported protection parameter class: " + param.getClass().getName() + ". Supported: " + KeyProtection.class.getName());
 		}
@@ -199,22 +224,28 @@ public class AndroidKeyStore extends KeyStoreSpi {
 
 	@Override
 	public void engineSetKeyEntry(String alias, byte[] key, Certificate[] chain) throws KeyStoreException {
-		// TODO Auto-generated method stub
-		throw new UnsupportedOperationException("Unimplemented method 'engineSetKeyEntry'");
+		throw new KeyStoreException("Operation not supported because key encoding is unknown");
 	}
 
 	@Override
 	public void engineSetCertificateEntry(String alias, Certificate cert) throws KeyStoreException {
-		// TODO Auto-generated method stub
-		throw new UnsupportedOperationException("Unimplemented method 'engineSetCertificateEntry'");
+		if (!(cert instanceof java.security.cert.X509Certificate))
+			throw new KeyStoreException("An X.509 certificate is required");
+		if (engineIsKeyEntry(alias))
+			throw new KeyStoreException("Alias is already a key entry");
+		try {
+			writeFile(certificateFile(alias), cert.getEncoded());
+		} catch (IOException | CertificateEncodingException e) {
+			throw new KeyStoreException("Cannot store certificate", e);
+		}
 	}
 
 	@Override
 	public void engineDeleteEntry(String alias) throws KeyStoreException {
 		// like keystore2: an unknown alias is not an error, any other failure is a KeyStoreException
 		try {
-			Files.deleteIfExists(keyFile(alias).toPath());
 			Files.deleteIfExists(certificateFile(alias).toPath());
+			Files.deleteIfExists(keyFile(alias).toPath());
 		} catch (IOException e) {
 			throw new KeyStoreException("Failed to delete entry: " + alias, e);
 		}
@@ -223,22 +254,43 @@ public class AndroidKeyStore extends KeyStoreSpi {
 			nativeDeleteKey(packageName(), alias);
 	}
 
+	// Only enumerate canonical entry names. A key and its leaf share one alias.
+	private static Set<String> aliases() {
+		Set<String> result = new TreeSet<>();
+		File[] files = directory().listFiles();
+		if (files == null)
+			return result;
+		for (File file : files) {
+			if (!Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS))
+				continue;
+			String name = file.getName();
+			if (name.endsWith(".crt"))
+				name = name.substring(0, name.length() - 4);
+			try {
+				String alias = name.equals(".empty") ? "" :
+				    new String(Base64.getUrlDecoder().decode(name), StandardCharsets.UTF_8);
+				if (filename(alias).equals(name))
+					result.add(alias);
+			} catch (IllegalArgumentException ignored) {
+				// Temporary files and unrelated names are not entries.
+			}
+		}
+		return result;
+	}
+
 	@Override
 	public Enumeration<String> engineAliases() {
-		Slog.i(TAG, "engineAliases() called");
-		return Collections.emptyEnumeration();
+		return Collections.enumeration(aliases());
 	}
 
 	@Override
 	public boolean engineContainsAlias(String alias) {
-		Slog.i(TAG, "engineContainsAlias(" + alias + ") called");
-		return engineIsKeyEntry(alias);
+		return certificateFile(alias).isFile() || engineIsKeyEntry(alias);
 	}
 
 	@Override
 	public int engineSize() {
-		// TODO Auto-generated method stub
-		throw new UnsupportedOperationException("Unimplemented method 'engineSize'");
+		return aliases().size();
 	}
 
 	@Override
@@ -248,24 +300,37 @@ public class AndroidKeyStore extends KeyStoreSpi {
 
 	@Override
 	public boolean engineIsCertificateEntry(String alias) {
-		return false;
+		return certificateFile(alias).isFile() && !engineIsKeyEntry(alias);
 	}
 
 	@Override
 	public String engineGetCertificateAlias(Certificate cert) {
-		// TODO Auto-generated method stub
-		throw new UnsupportedOperationException("Unimplemented method 'engineGetCertificateAlias'");
+		if (cert == null)
+			return null;
+		String trusted = null;
+		for (String alias : aliases()) {
+			if (cert.equals(engineGetCertificate(alias))) {
+				if (engineIsKeyEntry(alias))
+					return alias;
+				if (trusted == null)
+					trusted = alias;
+			}
+		}
+		return trusted;
 	}
 
 	@Override
 	public void engineStore(OutputStream stream, char[] password)
 	    throws IOException, NoSuchAlgorithmException, CertificateException {
-		// TODO Auto-generated method stub
-		throw new UnsupportedOperationException("Unimplemented method 'engineStore'");
+		throw new UnsupportedOperationException("Can not serialize AndroidKeyStore to OutputStream");
 	}
 
 	@Override
 	public void engineLoad(InputStream stream, char[] password)
 	    throws IOException, NoSuchAlgorithmException, CertificateException {
+		if (stream != null)
+			throw new IllegalArgumentException("InputStream not supported");
+		if (password != null)
+			throw new IllegalArgumentException("password not supported");
 	}
 }

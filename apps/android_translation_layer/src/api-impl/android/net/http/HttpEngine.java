@@ -11,11 +11,14 @@ import android.net.Network;
 
 import java.io.IOException;
 import java.net.HttpURLConnection;
+import java.net.IDN;
 import java.net.URL;
 import java.net.URLConnection;
 import java.net.URLStreamHandlerFactory;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.Executor;
@@ -47,6 +50,8 @@ public abstract class HttpEngine {
 		private boolean mEnableBrotli;
 		private int mHttpCacheMode = HTTP_CACHE_DISABLED;
 		private long mHttpCacheMaxSize;
+		private final HashMap<String, Instant> mPinExpirations = new HashMap<>();
+		private boolean mAllowLocalAnchorBypass = true;
 		// CronetEngineBuilderWrapper applies each options block in call order
 		// at build time. Keep its validation even on the URLConnection backend,
 		// which has no QUIC transport or configurable DNS cache.
@@ -129,11 +134,21 @@ public abstract class HttpEngine {
 			if (expirationInstant == null) {
 				throw new NullPointerException("The pin expiration date cannot be null");
 			}
+			String host = IDN.toASCII(hostName, IDN.USE_STD3_ASCII_RULES).toLowerCase(Locale.US);
+			if (host.isEmpty() || host.length() > 255 || host.matches("[0-9.]+")) {
+				throw new IllegalArgumentException("Invalid host for public key pinning");
+			}
+			for (byte[] pin : pinsSha256) {
+				if (pin == null || pin.length != 32)
+					throw new IllegalArgumentException("Expected a SHA-256 public key pin");
+			}
+			mPinExpirations.put(host, expirationInstant);
 			return this;
 		}
 
 		@NonNull
 		public Builder setEnablePublicKeyPinningBypassForLocalTrustAnchors(boolean value) {
+			mAllowLocalAnchorBypass = value;
 			return this;
 		}
 
@@ -177,6 +192,18 @@ public abstract class HttpEngine {
 		@NonNull
 		public HttpEngine build() {
 			for (Runnable check : mOptionChecks) check.run();
+			// HttpURLConnection exposes neither a pin hook before request data is
+			// sent nor the origin of trust anchors. Never silently drop live pins.
+			if (!mPinExpirations.isEmpty()) {
+				Instant now = Instant.now();
+				for (Instant expiration : mPinExpirations.values()) {
+					if (now.isBefore(expiration)) {
+						throw new UnsupportedOperationException(mAllowLocalAnchorBypass
+						    ? "Public key pinning with local trust anchor exceptions is unavailable"
+						    : "Public key pinning is unavailable");
+					}
+				}
+			}
 			return new HttpUrlConnectionEngine(mUserAgent != null ? mUserAgent : getDefaultUserAgent(),
 			                                   mHttpCacheMode != HTTP_CACHE_DISABLED);
 		}

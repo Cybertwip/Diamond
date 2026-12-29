@@ -86,7 +86,6 @@ public interface TextClassifier {
 		return suggestSelection(request);
 	}
 
-	/** AOSP default: no classification */
 	/** AOSP default TextClassifier.generateLinks(): no links, the text as it is */
 	default TextLinks generateLinks(TextLinks.Request request) {
 		java.util.Objects.requireNonNull(request);
@@ -94,6 +93,7 @@ public interface TextClassifier {
 		return new TextLinks.Builder(request.getText().toString()).build();
 	}
 
+	/** AOSP default: no classification */
 	default TextClassification classifyText(TextClassification.Request request) {
 		Objects.requireNonNull(request);
 		Utils.checkMainThread();
@@ -121,9 +121,9 @@ public interface TextClassifier {
 		return new ConversationActions(Collections.emptyList(), null);
 	}
 
-	/** AOSP default: the maximum length of text that can be processed by generateLinks(); none here */
+	/** AOSP sets no length limit unless the classifier supplies one. */
 	default int getMaxGenerateLinksTextLength() {
-		return 0;
+		return Integer.MAX_VALUE;
 	}
 
 	/** AOSP default: the event is not reported to anything */

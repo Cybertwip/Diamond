@@ -206,7 +206,9 @@ bool OatFileAssistant::IsUpToDate() {
 
 std::unique_ptr<OatFile> OatFileAssistant::GetBestOatFile(ClassLoaderContext* context) {
   // framework-res.apk contains no dex files.
-  bool is_framework_res = dex_location_.compare(dex_location_.size() - (sizeof("framework-res.apk")-1), sizeof("framework-res.apk")-1, "framework-res.apk") == 0;
+  // A short dex location (e.g. /tmp/test.jar) is valid. Subtracting the
+  // suffix length from it underflows size_t and aborts class loading.
+  const bool is_framework_res = android::base::EndsWith(dex_location_, "framework-res.apk");
   // Like installd on Android, compile for the class loader context the dex file is loaded
   // with. The runtime then verifies the context and takes the oat file, instead of falling
   // back to a duplicate class check against the parent class loaders, which rejects the oat

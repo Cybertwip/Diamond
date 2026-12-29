@@ -4,6 +4,7 @@ package android.media;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.drm.DrmErrorEvent;
 import android.drm.DrmInfo;
 import android.drm.DrmInfoRequest;
@@ -18,7 +19,12 @@ import android.media.session.MediaSession;
 import android.os.Parcel;
 import android.os.UserHandle;
 import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
+import java.io.InputStream;
 import java.io.StringReader;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
+import java.util.Collections;
 import java.util.UUID;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -130,13 +136,26 @@ public class MediaPlatformTest extends TestCase {
 		assertFalse(MediaCas.isSystemIdSupported(1));
 		try { new MediaCas(1); fail(); } catch (MediaCasException.UnsupportedCasException expected) {}
 		try { new MediaDescrambler(1); fail(); } catch (MediaCasException.UnsupportedCasException expected) {}
+		// A finalizer may receive an instance whose constructor threw before
+		// acquiring a native resource. Exercise that state deterministically.
+		Field field = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
+		field.setAccessible(true);
+		sun.misc.Unsafe allocator = (sun.misc.Unsafe)field.get(null);
+		MediaCrypto crypto = (MediaCrypto)allocator.allocateInstance(MediaCrypto.class);
+		MediaDescrambler descrambler = (MediaDescrambler)allocator.allocateInstance(MediaDescrambler.class);
+		crypto.release();
+		crypto.release();
+		descrambler.close();
+		descrambler.close();
 		MediaExtractor.CasInfo metadata = new MediaExtractor.CasInfo(33, null, new byte[] {7});
 		assertEquals(33, metadata.getSystemId());
 		assertNull(metadata.getSession());
 		assertEquals(7, metadata.getPrivateData()[0]);
 		MediaExtractor extractor = new MediaExtractor();
+		try { extractor.setMediaCas(null); fail(); } catch (NullPointerException expected) {}
 		try { extractor.getCasInfo(0); fail(); } catch (IllegalArgumentException expected) {}
 		extractor.release();
+		try { extractor.setMediaCas(null); fail(); } catch (IllegalStateException expected) {}
 		try { extractor.getCasInfo(0); fail(); } catch (IllegalStateException expected) {}
 		MediaDrm.KeyRequest request = new MediaDrm.KeyRequest();
 		assertEquals(MediaDrm.KeyRequest.REQUEST_TYPE_INITIAL, request.getRequestType());
@@ -175,6 +194,71 @@ public class MediaPlatformTest extends TestCase {
 		client.release();
 		assertEquals(DrmManagerClient.ERROR_UNKNOWN, client.removeAllRights());
 		try { client.getAvailableDrmEngines(); fail(); } catch (IllegalStateException expected) {}
+	}
+
+	public void testAudioRecordDirectionWithoutCapture() throws Exception {
+		// Exercise the public constructor without opening the host microphone.
+		AudioRecord record;
+		synchronized (PackageManager.class) {
+			Field denied = PackageManager.class.getDeclaredField("deniedByUser");
+			denied.setAccessible(true);
+			Object saved = denied.get(null);
+			try {
+				denied.set(null, Collections.singleton("android.permission.RECORD_AUDIO"));
+				AudioRecord defaults = new AudioRecord.Builder().build();
+				try {
+					assertEquals(AudioFormat.CHANNEL_IN_MONO, defaults.getChannelConfiguration());
+					assertEquals(AudioFormat.ENCODING_PCM_16BIT, defaults.getAudioFormat());
+					assertTrue(defaults.getBufferSizeInFrames() > 0);
+					assertEquals(AudioRecord.ERROR_INVALID_OPERATION, defaults.read(new short[2], 0, 2));
+				} finally {
+					defaults.release();
+				}
+				record = new AudioRecord(MediaRecorder.AudioSource.MIC, 16000,
+						AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, 2048);
+			} finally {
+				denied.set(null, saved);
+			}
+		}
+		try {
+			for (int direction : new int[]{MicrophoneDirection.MIC_DIRECTION_UNSPECIFIED,
+					MicrophoneDirection.MIC_DIRECTION_TOWARDS_USER, MicrophoneDirection.MIC_DIRECTION_AWAY_FROM_USER,
+					MicrophoneDirection.MIC_DIRECTION_EXTERNAL}) {
+				assertFalse(record.setPreferredMicrophoneDirection(direction));
+				assertEquals(AudioRecord.RECORDSTATE_STOPPED, record.getRecordingState());
+				assertNull(record.getRoutedDevice());
+			}
+		} finally {
+			record.release();
+		}
+	}
+
+	public void testHeifSourceBorrowsStreamAndReportsUnknownSize() throws Exception {
+		// Exercise the actual private MediaDataSource without needing a HEIF decoder.
+		class BorrowedStream extends ByteArrayInputStream {
+			boolean closed;
+			BorrowedStream() { super(new byte[]{10, 20, 30, 40}); }
+			@Override public void close() { closed = true; }
+		}
+		BorrowedStream bytes = new BorrowedStream();
+		Class<?> ordered = Class.forName("android.media.ExifInterface$ByteOrderedDataInputStream");
+		Constructor<?> stream = ordered.getDeclaredConstructor(InputStream.class);
+		stream.setAccessible(true);
+		Constructor<?> adapter = Class.forName("android.media.ExifInterface$1")
+				.getDeclaredConstructor(ExifInterface.class, ordered);
+		adapter.setAccessible(true);
+		// The adapter uses only the captured stream, never the enclosing ExifInterface.
+		MediaDataSource source = (MediaDataSource)adapter.newInstance(null, stream.newInstance(bytes));
+		assertEquals(-1L, source.getSize());
+		byte[] data = new byte[3];
+		assertEquals(2, source.readAt(1, data, 1, 2));
+		assertEquals(20, data[1]);
+		assertEquals(30, data[2]);
+		assertEquals(-1L, source.getSize());
+		source.close();
+		source.close();
+		assertFalse(bytes.closed);
+		assertEquals(40, bytes.read());
 	}
 
 	public void testAbsentServices() throws Exception {

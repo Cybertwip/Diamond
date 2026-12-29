@@ -661,7 +661,19 @@ public class TextUtils {
 	}
 
 	public static String htmlEncode(String s) {
-		return s;
+		StringBuilder out = new StringBuilder(s.length());
+		for (int i = 0; i < s.length(); i++) {
+			char ch = s.charAt(i);
+			switch (ch) {
+				case '&': out.append("&amp;"); break;
+				case '<': out.append("&lt;"); break;
+				case '>': out.append("&gt;"); break;
+				case '"': out.append("&quot;"); break;
+				case '\'': out.append("&#39;"); break;
+				default: out.append(ch);
+			}
+		}
+		return out.toString();
 	}
 
 	public static CharSequence concat(CharSequence... array) {

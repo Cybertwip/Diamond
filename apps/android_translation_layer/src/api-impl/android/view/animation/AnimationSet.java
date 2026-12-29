@@ -548,4 +548,12 @@ public class AnimationSet extends Animation {
 		}
 		return false;
 	}
+
+	/** @hide */
+	@Override
+	public int getExtensionEdges() {
+		int edges = 0;
+		for (Animation animation : mAnimations) edges |= animation.getExtensionEdges();
+		return edges;
+	}
 }

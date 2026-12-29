@@ -4,9 +4,33 @@
  */
 package android.graphics;
 
+import com.android.systemui.monet.dynamiccolor.DynamicColor;
+import com.android.systemui.monet.utils.ColorUtils;
 import junit.framework.TestCase;
 
 public class ColorTest extends TestCase {
+	public void testIdentityConnector() {
+		ColorSpace linear = ColorSpace.get(ColorSpace.Named.LINEAR_SRGB);
+		float[] input = {-0.25f, 0.5f, 1.25f, 0.125f};
+		assertSame(input, ColorSpace.connect(linear, linear).transform(input));
+		assertEquals(-0.25f, input[0], 0f);
+		assertEquals(1.25f, input[2], 0f);
+		assertEquals(0.125f, input[3], 0f);
+		assertEquals(0.625, ((ColorSpace.Rgb)linear).getOetf().applyAsDouble(0.625), 0.0);
+	}
+
+	public void testDynamicColorContrastAndWhitePoint() {
+		double[] white = ColorUtils.whitePointD65();
+		assertEquals(95.047, white[0], 1e-6);
+		assertEquals(100.0, white[1], 1e-6);
+		assertEquals(108.883, white[2], 1e-6);
+		// With a low standard contrast the upper bound is the original ratio,
+		// even when the background gets lighter at minimum contrast.
+		DynamicColor background = new DynamicColor(null, null, s -> 80.0, null, null, s -> 100.0, null, null);
+		double adjusted = DynamicColor.toneMinContrastDefault(s -> 75.0, s -> background, null, null);
+		assertTrue(adjusted > 90 && adjusted < 100);
+	}
+
 	public void testSrgbPackRoundTrip() {
 		long c = Color.pack(0x80ff4020);
 		assertEquals(0x80ff4020, Color.toArgb(c));

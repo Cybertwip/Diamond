@@ -1,6 +1,7 @@
 #include <gtk/gtk.h>
 #include <arpa/inet.h>
 #include <string.h>
+#include <webp/decode.h>
 
 #include "../defines.h"
 #include "../util.h"
@@ -179,6 +180,43 @@ static GdkTexture *gray_to_alpha(GdkTexture *gray, int factor)
 	return alpha;
 }
 
+/* Android packages often store the layers of an adaptive icon as WebP.
+ * The minimal board image does not ship a gdk-pixbuf WebP loader. */
+static GdkTexture *decode_webp(const guint8 *data, gsize length, int sample)
+{
+	WebPDecoderConfig config;
+	if (!WebPInitDecoderConfig(&config) ||
+	    WebPGetFeatures(data, length, &config.input) != VP8_STATUS_OK || config.input.has_animation)
+		return NULL;
+	int factor = 1;
+	while (factor <= sample / 2)
+		factor *= 2;
+	int width = MAX(1, config.input.width / factor);
+	int height = MAX(1, config.input.height / factor);
+	gsize stride = (gsize)width * 4;
+	guint8 *pixels = g_try_malloc_n(height, stride);
+	if (!pixels)
+		return NULL;
+	config.options.use_scaling = factor > 1;
+	config.options.scaled_width = width;
+	config.options.scaled_height = height;
+	config.output.colorspace = MODE_RGBA;
+	config.output.is_external_memory = 1;
+	config.output.u.RGBA.rgba = pixels;
+	config.output.u.RGBA.stride = stride;
+	config.output.u.RGBA.size = stride * height;
+	VP8StatusCode status = WebPDecode(data, length, &config);
+	WebPFreeDecBuffer(&config.output);
+	if (status != VP8_STATUS_OK) {
+		g_free(pixels);
+		return NULL;
+	}
+	GBytes *buffer = g_bytes_new_take(pixels, stride * height);
+	GdkTexture *texture = gdk_memory_texture_new(width, height, GDK_MEMORY_R8G8B8A8, buffer, stride);
+	g_bytes_unref(buffer);
+	return texture;
+}
+
 JNIEXPORT jlong JNICALL Java_android_graphics_BitmapFactory_nativeDecodeStream(JNIEnv *env, jclass, jobject is, jbyteArray storage, jobject outPadding, jobject opts, jobjectArray outNinePatchChunk)
 {
 	GInputStream *stream = java_input_stream_new(env, is, storage);
@@ -218,6 +256,16 @@ JNIEXPORT jlong JNICALL Java_android_graphics_BitmapFactory_nativeDecodeStream(J
 
 	if (outPadding && !bounds_only) // like AOSP, a decode of the bounds leaves the padding alone
 		set_padding(env, outPadding, chunk);
+
+	gsize length;
+	const guint8 *data = g_bytes_get_data(bytes, &length);
+	if (length >= 12 && !memcmp(data, "RIFF", 4) && !memcmp(data + 8, "WEBP", 4)) {
+		GdkTexture *texture = decode_webp(data, length, sample);
+		if (texture) {
+			g_bytes_unref(bytes);
+			return _INTPTR(texture);
+		}
+	}
 
 	/* GTK decodes PNG, JPEG and TIFF itself, in process. gdk-pixbuf may hand every image to a sandboxed
 	 * loader process (glycin), which costs about a millisecond even for a small icon, and apps decode

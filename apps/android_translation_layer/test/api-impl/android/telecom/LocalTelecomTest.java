@@ -159,6 +159,9 @@ public class LocalTelecomTest extends TestCase {
 		assertEquals(1, host.voice.refused);
 		call.answer(VideoProfile.STATE_BIDIRECTIONAL);
 		assertEquals(1, host.voice.voice.answers);
+		call.phoneAccountSelected(new PhoneAccountHandle(SERVICE, "other"), true);
+		assertEquals(handle, call.getDetails().getAccountHandle());
+		assertNull(manager.getDefaultOutgoingPhoneAccount("sip"));
 		assertEquals(Call.STATE_ACTIVE, call.getDetails().getState());
 		assertEquals(VideoProfile.STATE_BIDIRECTIONAL, call.getDetails().getVideoState());
 		call.hold();
@@ -251,6 +254,9 @@ public class LocalTelecomTest extends TestCase {
 			}
 		});
 		group.setConferenceables(java.util.Arrays.asList(eligible, other));
+		group.onMerge(other);
+		assertTrue(group.getConnections().isEmpty());
+		assertTrue(other.getConnections().isEmpty());
 		assertEquals(Collections.singletonList(eligible), received);
 		eligible.destroy();
 		assertTrue(received.isEmpty());

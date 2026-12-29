@@ -51,3 +51,8 @@ test('bionic_tests_from_cts',
 		'LINKER_IGNORE_UNKNOWN_RELOCS='
 	],
 )
+
+if arch == 'arm' and libc == 'glibc' and cc.has_define('__ARM_PCS_VFP')
+	arm_libc = executable('arm_libc', 'arm_libc.c', link_with: c_bio, c_args: ['-UNDEBUG'])
+	test('arm_libc', arm_libc)
+endif

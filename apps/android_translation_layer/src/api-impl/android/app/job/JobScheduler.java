@@ -5,6 +5,7 @@ import android.content.Context;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Slog;
 import java.util.*;
 
@@ -82,6 +83,12 @@ public class JobScheduler {
 	/* the services that run jobs through a JobServiceEngine (AOSP binds them; here they live on like a JobService) */
 	private static Map<String, JobServiceEngine> engines = new HashMap<>();
 
+	/* Periodic jobs have a closing window, not an override deadline. */
+	static long startDelay(JobInfo job) {
+		return job.hasLateConstraint() && !job.isPeriodic()
+		    ? Math.min(job.minLatencyMillis, job.getMaxExecutionDelayMillis()) : job.minLatencyMillis;
+	}
+
 	/* AOSP JobScheduler.enqueue(): the work goes to the job with this id that is running, else the job is started with
 	 * it; the service takes it with JobParameters.dequeueWork() */
 	public int enqueue(JobInfo job, JobWorkItem work) {
@@ -95,9 +102,13 @@ public class JobScheduler {
 		params.enqueueWork(work);
 		job.workParams = params;
 		pendingJobs.put(job.getId(), job);
+		long scheduled = SystemClock.elapsedRealtime();
 		new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
 			@Override
 			public void run() {
+				if (pendingJobs.get(job.getId()) != job || job.workParams != params)
+					return;
+				params.dispatched(SystemClock.elapsedRealtime() - scheduled);
 				try {
 					String className = job.getService().getClassName();
 					Class<?> cls = context.get_atl_loaded_app().loadClass(className);
@@ -114,7 +125,7 @@ public class JobScheduler {
 					e.printStackTrace();
 				}
 			}
-		}, job.minLatencyMillis);
+		}, startDelay(job));
 		return 1; //RESULT_SUCCESS
 	}
 
@@ -157,6 +168,7 @@ public class JobScheduler {
 	/* starts a scheduled job once its delay or its trigger content change is due */
 	private final class Start implements Runnable {
 		private final JobInfo job;
+		private final long scheduled = SystemClock.elapsedRealtime();
 		/* AOSP JobStatus.changedUris/changedAuthorities, handed to the service in the JobParameters */
 		Uri[] changedUris;
 		String[] changedAuthorities;
@@ -175,6 +187,7 @@ public class JobScheduler {
 				                                      .loadClass(className)
 				                                      .asSubclass(JobService.class);
 				JobParameters params = new JobParameters(job, namespace);
+				params.dispatched(SystemClock.elapsedRealtime() - scheduled);
 				params.triggeredContentUris = changedUris;
 				params.triggeredContentAuthorities = changedAuthorities;
 				job.running = true;
@@ -193,10 +206,13 @@ public class JobScheduler {
 			return 1; //RESULT_SUCCESS
 		pendingJobs.put(job.getId(), job);
 		Start start = new Start(job);
-		if (job.getTriggerContentUris() != null)
-			contentTriggers.put(job, new ContentTrigger(job, start));
-		else
-			new Handler(Looper.getMainLooper()).postDelayed(start, job.minLatencyMillis);
+		if (job.getTriggerContentUris() != null) {
+			ContentTrigger trigger = new ContentTrigger(job, start);
+			contentTriggers.put(job, trigger);
+			trigger.register();
+		} else {
+			new Handler(Looper.getMainLooper()).postDelayed(start, startDelay(job));
+		}
 		return 1; //RESULT_SUCCESS
 	}
 
@@ -213,13 +229,17 @@ public class JobScheduler {
 		private final Runnable trigger = new Runnable() {
 			@Override
 			public void run() {
+				if (contentTriggers.get(job) != ContentTrigger.this)
+					return;
 				detach();
-				start.changedUris = changedUris.toArray(new Uri[0]);
-				start.changedAuthorities = changedAuthorities.toArray(new String[0]);
-				handler.postDelayed(start, Math.max(0, scheduled + job.minLatencyMillis - android.os.SystemClock.elapsedRealtime()));
+				if (pending) {
+					start.changedUris = changedUris.toArray(new Uri[0]);
+					start.changedAuthorities = changedAuthorities.toArray(new String[0]);
+				}
+				long elapsed = SystemClock.elapsedRealtime() - start.scheduled;
+				handler.postDelayed(start, Math.max(0, startDelay(job) - elapsed));
 			}
 		};
-		private final long scheduled = android.os.SystemClock.elapsedRealtime();
 		private boolean pending;
 		/* AOSP ContentObserverController.ObserverInstance: the changed URIs (at most 50) and authorities */
 		private final LinkedHashSet<Uri> changedUris = new LinkedHashSet<>();
@@ -229,13 +249,22 @@ public class JobScheduler {
 			super(new Handler(Looper.getMainLooper()));
 			this.job = job;
 			this.start = start;
+		}
+
+		void register() {
 			for (JobInfo.TriggerContentUri uri : job.getTriggerContentUris())
 				context.getContentResolver().registerContentObserver(uri.getUri(),
 				    (uri.getFlags() & JobInfo.TriggerContentUri.FLAG_NOTIFY_FOR_DESCENDANTS) != 0, this);
+			// The deadline must also run if there is never a content change. detach() cancels
+			// both timers when either this deadline or the coalesced content trigger wins.
+			if (job.hasLateConstraint())
+				handler.postDelayed(trigger, job.getMaxExecutionDelayMillis());
 		}
 
 		@Override
 		public void onChange(boolean selfChange, Uri uri) {
+			if (contentTriggers.get(job) != this)
+				return;
 			if (uri != null) {
 				if (changedUris.size() < 50)
 					changedUris.add(uri);

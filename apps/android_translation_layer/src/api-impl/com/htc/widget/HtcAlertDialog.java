@@ -15,6 +15,7 @@ public class HtcAlertDialog extends AlertDialog {
 		}
 
 		public Builder setIcon(int icon) {
+			dialog.setIcon(icon);
 			return this;
 		}
 

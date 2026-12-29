@@ -69,5 +69,8 @@ public class InsetsController implements WindowInsetsController {
 	}
 
 	@Override
-	public void removeOnControllableInsetsChangedListener(OnControllableInsetsChangedListener listener) {}
+	public void removeOnControllableInsetsChangedListener(OnControllableInsetsChangedListener listener) {
+		// No listeners survive the initial notification, but null is still invalid.
+		java.util.Objects.requireNonNull(listener);
+	}
 }

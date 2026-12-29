@@ -18,9 +18,17 @@ import android.annotation.CallSuper;
 import android.annotation.Nullable;
 import android.annotation.SuppressLint;
 import android.app.Service;
+import android.content.Context;
 import android.content.Intent;
+import android.os.Binder;
+import android.os.Bundle;
 import android.os.IBinder;
+import android.os.Parcel;
 import android.os.PersistableBundle;
+import android.os.RemoteException;
+import android.os.ResultReceiver;
+import android.telephony.SubscriptionManager;
+import android.telephony.TelephonyRegistryManager;
 
 import java.io.FileDescriptor;
 import java.io.PrintWriter;
@@ -50,6 +58,8 @@ import java.io.PrintWriter;
 public abstract class CarrierService extends Service {
 
     public static final String CARRIER_SERVICE_INTERFACE = "android.service.carrier.CarrierService";
+
+    private final IBinder mBinder = new CarrierBinder();
 
     public CarrierService() {
     }
@@ -165,7 +175,8 @@ public abstract class CarrierService extends Service {
      */
     @Deprecated
     public final void notifyCarrierNetworkChange(boolean active) {
-        // AOSP does nothing when the telephony registry service is unavailable (always here).
+        TelephonyRegistryManager registry = registry();
+        if (registry != null) registry.notifyCarrierNetworkChange(active);
     }
 
     /**
@@ -186,7 +197,13 @@ public abstract class CarrierService extends Service {
      * @see android.telephony.TelephonyManager#hasCarrierPrivileges
      */
     public final void notifyCarrierNetworkChange(int subscriptionId, boolean active) {
-        // AOSP does nothing when the telephony registry service is unavailable (always here).
+        TelephonyRegistryManager registry = registry();
+        if (registry != null) registry.notifyCarrierNetworkChange(subscriptionId, active);
+    }
+
+    private TelephonyRegistryManager registry() {
+        return getBaseContext() == null ? null
+                : (TelephonyRegistryManager) getSystemService(Context.TELEPHONY_REGISTRY_SERVICE);
     }
 
     /**
@@ -196,7 +213,41 @@ public abstract class CarrierService extends Service {
     @Override
     @CallSuper
     public IBinder onBind(Intent intent) {
-        // No system service binds this on a desktop; the ICarrierService binder is not available.
-        return null;
+        return mBinder;
+    }
+
+    // ICarrierService has a single one-way transaction, getCarrierConfig.
+    private final class CarrierBinder extends Binder {
+        CarrierBinder() {
+            super("android.service.carrier.ICarrierService");
+        }
+
+        @Override
+        protected boolean onTransact(int code, Parcel data, Parcel reply, int flags)
+                throws RemoteException {
+            if (code >= FIRST_CALL_TRANSACTION && code <= LAST_CALL_TRANSACTION) {
+                data.enforceInterface(getInterfaceDescriptor());
+            }
+            if (code != FIRST_CALL_TRANSACTION) return super.onTransact(code, data, reply, flags);
+            int phoneId = data.readInt();
+            CarrierIdentifier id = data.readTypedObject(CarrierIdentifier.CREATOR);
+            ResultReceiver result = data.readTypedObject(ResultReceiver.CREATOR);
+            data.enforceNoDataAvail();
+            Bundle response = new Bundle();
+            try {
+                int subId = SubscriptionManager.getSubscriptionId(phoneId);
+                response.putParcelable("config_bundle", onLoadConfig(subId, id));
+            } catch (Exception failure) {
+                result.send(1, null);
+                return true;
+            }
+            result.send(0, response);
+            return true;
+        }
+
+        @Override
+        protected void dump(FileDescriptor fd, PrintWriter writer, String[] args) {
+            CarrierService.this.dump(fd, writer, args);
+        }
     }
 }

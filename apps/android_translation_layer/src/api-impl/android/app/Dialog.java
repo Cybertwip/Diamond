@@ -633,7 +633,15 @@ public class Dialog implements Window.Callback, DialogInterface, KeyEvent.Callba
 			return;
 		}
 		animation.setFillAfter(true); // stays hidden until the window is gone
-		animation.setAnimationListener(new Animation.AnimationListener() {
+		animation.setAnimationListener(onExitComplete(() -> {
+			if (!shown && !showPending)
+				closeWindow();
+		}));
+		decor.startAnimation(animation);
+	}
+
+	static Animation.AnimationListener onExitComplete(Runnable close) {
+		return new Animation.AnimationListener() {
 			@Override
 			public void onAnimationStart(Animation animation) {}
 
@@ -642,11 +650,9 @@ public class Dialog implements Window.Callback, DialogInterface, KeyEvent.Callba
 
 			@Override
 			public void onAnimationEnd(Animation animation) {
-				if (!shown && !showPending)
-					closeWindow();
+				close.run();
 			}
-		});
-		decor.startAnimation(animation);
+		};
 	}
 
 	public void setCanceledOnTouchOutside(boolean cancel) {

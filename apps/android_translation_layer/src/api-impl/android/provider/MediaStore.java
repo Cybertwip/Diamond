@@ -12,7 +12,6 @@ import android.graphics.BitmapFactory;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.CancellationSignal;
-import android.os.ParcelFileDescriptor;
 import android.util.Size;
 import java.io.FileNotFoundException;
 import java.io.IOException;
@@ -161,18 +160,14 @@ public class MediaStore {
 
 	/* AOSP MediaStore.InternalThumbnails (packages/providers/MediaProvider) */
 	private static class InternalThumbnails {
-		private static final java.util.HashMap<Uri, CancellationSignal> sPending = new java.util.HashMap<>();
+		private static final java.util.HashMap<Uri, ArrayList<CancellationSignal>> sPending = new java.util.HashMap<>();
 
 		static Bitmap getThumbnail(ContentResolver cr, Uri uri, int kind, BitmapFactory.Options opts) {
 			final android.util.Size size = ThumbnailConstants.getKindSize(kind);
 
-			CancellationSignal signal = null;
+			final CancellationSignal signal = new CancellationSignal();
 			synchronized (sPending) {
-				signal = sPending.get(uri);
-				if (signal == null) {
-					signal = new CancellationSignal();
-					sPending.put(uri, signal);
-				}
+				sPending.computeIfAbsent(uri, key -> new ArrayList<>()).add(signal);
 			}
 
 			try {
@@ -182,9 +177,22 @@ public class MediaStore {
 				return null;
 			} finally {
 				synchronized (sPending) {
-					sPending.remove(uri);
+					ArrayList<CancellationSignal> requests = sPending.get(uri);
+					if (requests != null && requests.remove(signal) && requests.isEmpty())
+						sPending.remove(uri);
 				}
 			}
+		}
+
+		static void cancelThumbnail(Uri uri) {
+			final ArrayList<CancellationSignal> requests;
+			synchronized (sPending) {
+				requests = sPending.remove(uri);
+			}
+			// A listener can issue a fresh request for this URI during cancellation.
+			if (requests != null)
+				for (CancellationSignal signal : requests)
+					signal.cancel();
 		}
 	}
 
@@ -277,10 +285,9 @@ public class MediaStore {
 				return AUTHORITY_URI.buildUpon().appendPath(volumeName).appendPath("images").appendPath("thumbnails").build();
 			}
 
-			/* AOSP InternalThumbnails.cancelThumbnail(): cancels a pending request; ATL has no getThumbnail(), so
-			 * none is ever pending */
 			@Deprecated
-			public static void cancelThumbnailRequest(android.content.ContentResolver cr, long origId) {
+			public static void cancelThumbnailRequest(ContentResolver cr, long origId) {
+				InternalThumbnails.cancelThumbnail(ContentUris.withAppendedId(Media.EXTERNAL_CONTENT_URI, origId));
 			}
 
 			@Deprecated
@@ -295,8 +302,8 @@ public class MediaStore {
 			public static final int FULL_SCREEN_KIND = ThumbnailConstants.FULL_SCREEN_KIND;
 			public static final int MICRO_KIND = ThumbnailConstants.MICRO_KIND;
 
-			public static Cursor queryMiniThumbnail(ContentResolver contentResolver, long id, int kind, String[] projection) {
-				return null;
+			public static Cursor queryMiniThumbnail(ContentResolver cr, long id, int kind, String[] projection) {
+				return cr.query(EXTERNAL_CONTENT_URI, projection, "image_id = " + id + " AND kind = " + kind, null, null);
 			}
 
 			/* AOSP Images.Thumbnails.DEFAULT_SORT_ORDER, query(), queryMiniThumbnails() */
@@ -353,10 +360,9 @@ public class MediaStore {
 				return AUTHORITY_URI.buildUpon().appendPath(volumeName).appendPath("video").appendPath("thumbnails").build();
 			}
 
-			/* AOSP InternalThumbnails.cancelThumbnail(): cancels a pending request; ATL has no getThumbnail(), so
-			 * none is ever pending */
 			@Deprecated
-			public static void cancelThumbnailRequest(android.content.ContentResolver cr, long origId) {
+			public static void cancelThumbnailRequest(ContentResolver cr, long origId) {
+				InternalThumbnails.cancelThumbnail(ContentUris.withAppendedId(Media.EXTERNAL_CONTENT_URI, origId));
 			}
 
 			@Deprecated
@@ -371,11 +377,13 @@ public class MediaStore {
 			public static final int FULL_SCREEN_KIND = ThumbnailConstants.FULL_SCREEN_KIND;
 			public static final int MICRO_KIND = ThumbnailConstants.MICRO_KIND;
 
-			public static Bitmap getThumbnail(ContentResolver contentResolver, long videoId, int kind, BitmapFactory.Options options) throws IOException {
-				Uri uri = Media.EXTERNAL_CONTENT_URI.buildUpon().appendPath(String.valueOf(videoId)).build();
-				try (ParcelFileDescriptor fd = contentResolver.openFileDescriptor(uri, "r")) {
-					return BitmapFactory.decodeFileDescriptor(fd.getFileDescriptor(), null, options);
-				}
+			public static Bitmap getThumbnail(ContentResolver cr, long videoId, int kind, BitmapFactory.Options options) {
+				final Uri uri = ContentUris.withAppendedId(Media.EXTERNAL_CONTENT_URI, videoId);
+				return InternalThumbnails.getThumbnail(cr, uri, kind, options);
+			}
+
+			public static Bitmap getThumbnail(ContentResolver cr, long videoId, long groupId, int kind, BitmapFactory.Options options) {
+				return getThumbnail(cr, videoId, kind, options);
 			}
 		}
 	}

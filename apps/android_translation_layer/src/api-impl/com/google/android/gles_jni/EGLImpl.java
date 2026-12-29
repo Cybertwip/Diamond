@@ -23,6 +23,7 @@ import android.view.SurfaceView;
 import javax.microedition.khronos.egl.*;
 
 public class EGLImpl implements EGL10 {
+	private final ThreadLocal<EGLContext> current = new ThreadLocal<>();
 	private native long native_eglCreateContext(long egl_display, long egl_config, long share_context, int[] attrib_list);
 
 	public EGLContext eglCreateContext(EGLDisplay display, EGLConfig config, EGLContext share_context, int[] attrib_list) {
@@ -108,7 +109,13 @@ public class EGLImpl implements EGL10 {
 	}
 
 	public boolean eglMakeCurrent(EGLDisplay display, EGLSurface draw, EGLSurface read, EGLContext context) {
-		return native_eglMakeCurrent(display.native_egl_display, ((EGLSurfaceImpl)draw).mEGLSurface, ((EGLSurfaceImpl)read).mEGLSurface, context.native_egl_context);
+		if (!native_eglMakeCurrent(display.native_egl_display, ((EGLSurfaceImpl)draw).mEGLSurface, ((EGLSurfaceImpl)read).mEGLSurface, context.native_egl_context))
+			return false;
+		if (context.native_egl_context == 0)
+			current.remove();
+		else
+			current.set(context);
+		return true;
 	}
 
 	public boolean eglSwapBuffers(EGLDisplay display, EGLSurface surface) {
@@ -128,8 +135,18 @@ public class EGLImpl implements EGL10 {
 	}
 
 	public EGLContext eglGetCurrentContext() {
-		long native_egl_context = native_eglGetCurrentContext();
-		return native_egl_context == 0 ? EGL10.EGL_NO_CONTEXT : new EGLContext(native_egl_context);
+		// EGL14 or an NDK caller may have rebound the thread in between calls.
+		long handle = native_eglGetCurrentContext();
+		if (handle == 0) {
+			current.remove();
+			return EGL10.EGL_NO_CONTEXT;
+		}
+		EGLContext context = current.get();
+		if (context == null || context.native_egl_context != handle) {
+			context = new EGLContext(handle);
+			current.set(context);
+		}
+		return context;
 	}
 
 	public String eglQueryString(EGLDisplay display, int name) {
@@ -177,7 +194,12 @@ public class EGLImpl implements EGL10 {
 	/**
 	 * @hide *
 	 */
-	public boolean eglReleaseThread() { return native_eglReleaseThread(); }
+	public boolean eglReleaseThread() {
+		if (!native_eglReleaseThread())
+			return false;
+		current.remove();
+		return true;
+	}
 	public boolean eglTerminate(EGLDisplay display) {
 		if (display == null) throw new IllegalArgumentException();
 		return native_eglTerminate(display.native_egl_display);

@@ -66,6 +66,10 @@ public class Paint {
 
 	private void copyJavaState(Paint paint) {
 		flags = paint.flags;
+		color_filter = paint.color_filter;
+		shader = paint.shader;
+		xfermode = paint.xfermode;
+		metricsOverride = paint.metricsOverride;
 		text_locales = paint.text_locales;
 		font_feature_settings = paint.font_feature_settings;
 		font_variation_settings = paint.font_variation_settings;
@@ -153,12 +157,14 @@ public class Paint {
 		native_set_stroke_width(paint, width);
 	}
 	public void setTextSize(float size) {
+		metricsOverride = null;
 		native_set_text_size(paint, size);
 	}
 
 	private Typeface typeface;
 
 	public Typeface setTypeface(Typeface typeface) {
+		metricsOverride = null;
 		this.typeface = typeface;
 		applyTypeface();
 		return typeface;
@@ -843,6 +849,11 @@ public class Paint {
 		return getFontMetrics(null);
 	}
 	public int getFontMetricsInt(FontMetricsInt fmi) {
+		if (metricsOverride != null) {
+			if (fmi != null)
+				fmi.set(metricsOverride);
+			return metricsOverride.descent - metricsOverride.ascent + metricsOverride.leading;
+		}
 		return native_get_font_metrics_int(paint, fmi);
 	}
 
@@ -1062,11 +1073,22 @@ public class Paint {
 		return metrics;
 	}
 
-	public void setFontMetricsInt(FontMetricsInt fmi) {}
+	/* Legacy ATL integer line metrics override. Keep a snapshot separate from
+	 * the native face and its glyph measurements. */
+	private FontMetricsInt metricsOverride;
+
+	public void setFontMetricsInt(FontMetricsInt fmi) {
+		FontMetricsInt copy = null;
+		if (fmi != null) {
+			copy = new FontMetricsInt();
+			copy.set(fmi);
+		}
+		metricsOverride = copy;
+	}
 
 	public FontMetricsInt getFontMetricsInt() {
 		FontMetricsInt fmi = new FontMetricsInt();
-		native_get_font_metrics_int(paint, fmi);
+		getFontMetricsInt(fmi);
 		return fmi;
 	}
 
@@ -1210,6 +1232,7 @@ public class Paint {
 		shader = null;
 		align = Align.CENTER;
 		color_filter = null;
+		metricsOverride = null;
 		stroke_width = 0;
 		path_effect = null;
 		mWordSpacing = 0;

@@ -3,6 +3,7 @@ package android.bluetooth;
 
 import android.os.IBinder;
 import android.os.ParcelFileDescriptor;
+import com.android.bluetooth.bluez.Bluez;
 import com.android.bluetooth.btservice.BluetoothSocketManager;
 import java.io.IOException;
 import java.lang.reflect.Constructor;
@@ -10,9 +11,51 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 import junit.framework.TestCase;
 
 public class BluetoothProfileLifecycleTest extends TestCase {
+    public void testOptionalLinkEventsAreIndependent() {
+        BluetoothGattCallback client = new BluetoothGattCallback() {
+            @Override public void onConnectionStateChange(BluetoothGatt gatt, int status, int state) {
+                fail("Subrate changes must not imply a reconnect");
+            }
+        };
+        BluetoothGattServerCallback server = new BluetoothGattServerCallback() {
+            @Override public void onConnectionStateChange(BluetoothDevice device, int status, int state) {
+                fail("Subrate changes must not imply a reconnect");
+            }
+        };
+        client.onSubrateChange(null, 1, BluetoothGatt.GATT_SUCCESS);
+        server.onSubrateChange(null, 1, BluetoothGatt.GATT_SUCCESS);
+        Bluez.Observer observer = new Bluez.Observer() {
+            public void onInterfaceAdded(String path, String iface, Map<String, Object> props) { fail(); }
+            public void onInterfaceRemoved(String path, String iface, Map<String, Object> props) { fail(); }
+            public void onPropertiesChanged(String path, String iface, Map<String, Object> props,
+                    String[] invalidated) { fail(); }
+            public void onReset(boolean present) { fail(); }
+        };
+        observer.onDeviceDisconnected("/org/bluez/hci0/dev_01_23_45_67_89_AB", "local");
+    }
+
+    public void testRfcommServerHasNoPublishedChannelOrProperties() throws Exception {
+        // Construct a profile without registering on the system bus.
+        Constructor<BluetoothSocketManager.Profile> profileCtor =
+                BluetoothSocketManager.Profile.class.getDeclaredConstructor(UUID.class);
+        profileCtor.setAccessible(true);
+        BluetoothSocketManager.Profile profile = profileCtor.newInstance(
+                UUID.fromString("00001101-0000-1000-8000-00805f9b34fb"));
+        assertNull(profile.getProperty("Channel"));
+        assertNull(profile.getProperty("UUID"));
+        Constructor<BluetoothServerSocket> socketCtor = BluetoothServerSocket.class
+                .getDeclaredConstructor(BluetoothSocketManager.Profile.class, int.class);
+        socketCtor.setAccessible(true);
+        BluetoothServerSocket server = socketCtor.newInstance(profile, BluetoothSocket.TYPE_RFCOMM);
+        assertEquals(-1, server.getChannel());
+        assertEquals(-1, server.getPsm());
+    }
+
     public void testConnectionTracksPowerAndClose() {
         List<String> calls = new ArrayList<>();
         BluetoothProfile proxy = new BluetoothProfile() {

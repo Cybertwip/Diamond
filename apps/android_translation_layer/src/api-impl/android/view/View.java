@@ -4061,6 +4061,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 
 		if (onFocusChangeListener != null)
 			onFocusChangeListener.onFocusChange(this, gainFocus);
+		if (parent != null) parent.onDescendantUnbufferedRequested();
 	}
 
 
@@ -4150,7 +4151,8 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 	}
 
 	public Display getDisplay() {
-		return Display.DEFAULT;
+		// GTK toplevels and their subwindows share the host display.
+		return isAttachedToWindow() ? Display.DEFAULT : null;
 	}
 
 	private int importantForAccessibility;
@@ -7887,12 +7889,18 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 		}, delayMilliseconds);
 	}
 
-	/* AOSP View.requestUnbufferedDispatch(): asks ViewRootImpl not to batch input to the frame.
-	 * ATL dispatches each input event as it arrives, so there is nothing to switch off. */
+	/* GTK delivers the current touch stream directly, without a ViewRoot frame queue.
+	 * A one-shot request does not change the persistent source mask. */
 	public final void requestUnbufferedDispatch(MotionEvent event) {
+		java.util.Objects.requireNonNull(event);
 	}
 
+	int mUnbufferedInputSource = InputDevice.SOURCE_CLASS_NONE;
+
 	public final void requestUnbufferedDispatch(int source) {
+		if (mUnbufferedInputSource == source) return;
+		mUnbufferedInputSource = source;
+		if (parent != null) parent.onDescendantUnbufferedRequested();
 	}
 
 	/* AOSP View: PFLAG4_AUTO_HANDWRITING_ENABLED, set in the constructor. Only the flag is kept;

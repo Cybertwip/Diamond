@@ -15,7 +15,9 @@ import java.util.Map;
  * puts into a table with ResourcesLoader); a provider from an APK or a directory provides nothing */
 public class ResourcesProvider implements AutoCloseable {
 	private static final String TAG = "ResourcesProvider";
-	private final Map<Integer, Integer> colors;
+	private Map<Integer, Integer> colors;
+	private int loaderCount;
+	private boolean closed;
 
 	private ResourcesProvider(Map<Integer, Integer> colors) {
 		this.colors = colors;
@@ -49,12 +51,28 @@ public class ResourcesProvider implements AutoCloseable {
 	}
 
 	/* resource id -> ARGB of the plain color entries */
-	public Map<Integer, Integer> atl_getColors() {
+	public synchronized Map<Integer, Integer> atl_getColors() {
 		return colors;
 	}
 
+	synchronized void incrementRefCount() {
+		if (closed)
+			throw new IllegalStateException("Resources provider is closed");
+		loaderCount++;
+	}
+
+	synchronized void decrementRefCount() {
+		loaderCount--;
+	}
+
 	@Override
-	public void close() {}
+	public synchronized void close() {
+		if (loaderCount != 0)
+			throw new IllegalStateException("Resources provider is still in use");
+		closed = true;
+		// Existing snapshots can finish iterating over the old table.
+		colors = java.util.Collections.emptyMap();
+	}
 
 	/* the whole file from its start, whatever the offset of the descriptor */
 	private static byte[] readAll(FileDescriptor fd) throws IOException {

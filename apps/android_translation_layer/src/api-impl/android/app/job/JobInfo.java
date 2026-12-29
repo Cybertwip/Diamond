@@ -341,8 +341,8 @@ public class JobInfo implements android.os.Parcelable {
 		return traceTag;
 	}
 
-	public static long getMinPeriodMillis() {
-		return 1000;
+	public static final long getMinPeriodMillis() {
+		return 15 * 60 * 1000L;
 	}
 
 	public String toString() {
@@ -399,8 +399,7 @@ public class JobInfo implements android.os.Parcelable {
 			return setPeriodic(intervalMillis, intervalMillis);
 		}
 
-		/* AOSP: the flex is raised to getMinFlexMillis() or 5 percent of the interval, whichever is higher
-		 * (the interval to getMinPeriodMillis(), which ATL keeps at its own value) */
+		/* AOSP: the flex is raised to getMinFlexMillis() or 5 percent of the interval, whichever is higher. */
 		public Builder setPeriodic(long intervalMillis, long flexMillis) {
 			if (intervalMillis < getMinPeriodMillis())
 				intervalMillis = getMinPeriodMillis();

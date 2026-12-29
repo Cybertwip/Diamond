@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package android.app;
 
+import android.app.appfunctions.AppFunctionAttribution;
+import android.app.appfunctions.AppFunctionUriGrant;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
+import android.net.Uri;
 import android.os.Looper;
 import android.os.Parcel;
 import java.util.ArrayList;
@@ -146,5 +149,62 @@ public class ActivityRecordsTest extends TestCase {
 			assertTrue(info.foreground && info.started);
 			assertEquals(999, p.readInt());
 		} finally { p.recycle(); }
+	}
+
+	public void testNoPrivilegedProcessController() {
+		ActivityManager manager = new ActivityManager();
+		assertFalse(manager.clearApplicationUserData());
+		assertFalse(ActivityManager.isUserAMonkey());
+		assertNull(manager.getRunningServiceControlPanel(new ComponentName("other.app", "other.app.Work")));
+		int tid = android.os.Process.myTid();
+		int priority = android.os.Process.getThreadPriority(tid);
+		ActivityManager.setVrThread(tid);
+		assertEquals(priority, android.os.Process.getThreadPriority(tid));
+		ActivityManager.setVrThread(0);
+		int pid = android.os.Process.myPid();
+		manager.killBackgroundProcesses("other.app");
+		assertEquals(pid, android.os.Process.myPid());
+		// There is no heap-watch service or persistent dump destination on a release runtime.
+		java.io.File dump = com.android.server.am.DumpHeapProvider.getJavaFile();
+		manager.setWatchHeapLimit(1024);
+		manager.clearWatchHeapLimit();
+		assertSame(dump, com.android.server.am.DumpHeapProvider.getJavaFile());
+	}
+
+	public void testNoTransitionPreservesFragmentTransaction() {
+		FragmentManagerImpl manager = new FragmentManagerImpl();
+		BackStackRecord record = new BackStackRecord(manager);
+		Fragment fragment = new Fragment();
+		record.add(fragment, "untouched");
+		ArrayList<BackStackRecord> transactions = new ArrayList<>();
+		transactions.add(record);
+		ArrayList<Boolean> pops = new ArrayList<>();
+		pops.add(false);
+		FragmentTransition.startTransitions(manager, transactions, pops, 0, 1, false);
+		assertSame(record, transactions.get(0));
+		assertFalse(pops.get(0));
+		assertFalse(fragment.isAdded());
+		assertEquals(1, record.mOps.size());
+		assertSame(fragment, record.mOps.get(0).fragment);
+	}
+
+	public void testAppFunctionMetadataHasNoFileDescriptors() {
+		Uri uri = Uri.parse("content://test.app/items/1");
+		AppFunctionAttribution origin = new AppFunctionAttribution.Builder(
+		    AppFunctionAttribution.INTERACTION_TYPE_USER_QUERY).setThreadId("request")
+		    .setInteractionUri(uri).build();
+		AppFunctionUriGrant grant = new AppFunctionUriGrant(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+		assertEquals(0, origin.describeContents());
+		assertEquals(0, grant.describeContents());
+		Parcel parcel = Parcel.obtain();
+		try {
+			origin.writeToParcel(parcel, 0);
+			grant.writeToParcel(parcel, 0);
+			parcel.writeInt(117);
+			parcel.setDataPosition(0);
+			assertEquals(origin, AppFunctionAttribution.CREATOR.createFromParcel(parcel));
+			assertEquals(grant, AppFunctionUriGrant.CREATOR.createFromParcel(parcel));
+			assertEquals(117, parcel.readInt());
+		} finally { parcel.recycle(); }
 	}
 }

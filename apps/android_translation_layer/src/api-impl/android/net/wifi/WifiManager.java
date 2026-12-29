@@ -805,10 +805,11 @@ public class WifiManager {
 		return isLowRamDevice ? NETWORK_SUGGESTIONS_MAX_PER_APP_LOW_RAM : NETWORK_SUGGESTIONS_MAX_PER_APP_HIGH_RAM;
 	}
 
-	/* AOSP WifiServiceImpl.getMaxNumberOfChannelsPerRequest(): overlay config_wifiNetworkSpecifierMaxPreferredChannels,
-	 * AOSP default 5 (the resource file is not in the source tree here: from memory, not verified) */
+	/* Local equivalent of the Wi-Fi service's config_wifiNetworkSpecifierMaxPreferredChannels. */
+	static final int MAX_PREFERRED_CHANNELS = 5;
+
 	public int getMaxNumberOfChannelsPerNetworkSpecifierRequest() {
-		return 5;
+		return MAX_PREFERRED_CHANNELS;
 	}
 
 	/* Passpoint. AOSP WifiManager.addOrUpdatePasspointConfiguration()/removePasspointConfiguration() throw

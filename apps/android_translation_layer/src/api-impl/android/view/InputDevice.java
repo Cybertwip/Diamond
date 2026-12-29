@@ -382,7 +382,7 @@ public final class InputDevice implements Parcelable {
                 .setId(0)
                 .setName("ATL input device")
                 .setDescriptor("atl-input-device")
-                .setSources(SOURCE_TOUCHSCREEN | SOURCE_MOUSE)
+                .setSources(SOURCE_TOUCHSCREEN | SOURCE_MOUSE | SOURCE_KEYBOARD)
                 .setKeyboardType(KEYBOARD_TYPE_ALPHABETIC)
                 .setKeyCharacterMap(KeyCharacterMap.load(0));
         /* the ranges of the axes (AXIS_X ... AXIS_GENERIC_16 are 0-31), ATL reports no real minima and maxima */
@@ -472,8 +472,11 @@ public final class InputDevice implements Parcelable {
         return InputManagerGlobal.getInstance().deviceHasKeys(mId, keys);
     }
     public int getKeyCodeForKeyLocation(int locationKeyCode) {
-        /* the key layout of ATL's keyboard is the one of the location (US QWERTY) */
-        return locationKeyCode;
+        // The GTK seat uses the reference US layout. Controllers without a
+        // keyboard must not claim mappings for every possible key location.
+        if (!supportsSource(SOURCE_KEYBOARD) || locationKeyCode <= KeyEvent.KEYCODE_UNKNOWN
+                || locationKeyCode > KeyEvent.getMaxKeyCode()) return KeyEvent.KEYCODE_UNKNOWN;
+        return hasKeys(locationKeyCode)[0] ? locationKeyCode : KeyEvent.KEYCODE_UNKNOWN;
     }
     public MotionRange getMotionRange(int axis) {
         final int numRanges = mMotionRanges.size();

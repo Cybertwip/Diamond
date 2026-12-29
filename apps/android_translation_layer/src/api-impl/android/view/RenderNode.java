@@ -16,6 +16,7 @@ public class RenderNode {
 	private long transformed_node = 0;
 	private List<RenderNode> children = new ArrayList<RenderNode>();
 	private List<Long> children_nodes = new ArrayList<Long>();
+	private int childCapacity;
 
 	private float width = 0.0f;
 	private float height = 0.0f;
@@ -261,6 +262,28 @@ public class RenderNode {
 		children_nodes.clear();
 	}
 
+	/* A hardware renderer owns the whole recorded tree, while discarding
+	 * an individual display list must leave its children alone. Detach each
+	 * node before processing its children so shared subtrees are safe. */
+	protected final void discardDisplayListTree() {
+		java.util.ArrayDeque<RenderNode> pending = new java.util.ArrayDeque<>();
+		pending.add(this);
+		while (!pending.isEmpty()) {
+			RenderNode node = pending.removeLast();
+			pending.addAll(node.children);
+			node.discardDisplayList();
+		}
+	}
+
+	/* Approximate the local GSK handles, boxed child-node IDs and two
+	 * backing arrays on 32-bit ART. ArrayList keeps its capacity on clear.
+	 * Child display lists and shared textures are accounted separately. */
+	protected final long displayListBytes(boolean allocated) {
+		long slots = allocated ? childCapacity : children.size();
+		return 8L * slots + 16L * children_nodes.size()
+		    + (render_node == 0 ? 0 : 32) + (transformed_node == 0 ? 0 : 32);
+	}
+
 	public void destroyDisplayListData() {
 		discardDisplayList();
 	}
@@ -386,6 +409,8 @@ public class RenderNode {
 		long stub_node = nativeAddStubNode(snapshot);
 		children.add(node);
 		children_nodes.add(stub_node);
+		if (children.size() > childCapacity)
+			childCapacity = Math.max(10, childCapacity + (childCapacity >> 1));
 	}
 
 	/* ATL: the render nodes drawn into the canvas of a view (GskCanvas.deferred_children) */

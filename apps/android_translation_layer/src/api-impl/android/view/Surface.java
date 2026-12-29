@@ -360,7 +360,9 @@ public class Surface implements android.os.Parcelable {
 		if (!Float.isFinite(min) || !Float.isFinite(max) || min < 0 || max < min || rate < 0)
 			throw new IllegalArgumentException("Invalid surface frame rate range");
 		if (rate == 0 && (min > 0 || max > 0 && max < Float.MAX_VALUE)) {
-			float displayRate = atlView == null || atlView.getDisplay() == null ? min : atlView.getDisplay().getRefreshRate();
+			SurfaceView owner = atlView;
+			Display display = owner == null ? null : owner.getDisplay();
+			float displayRate = display == null ? min : display.getRefreshRate();
 			rate = Math.min(max, Math.max(min, displayRate));
 		}
 		setFrameRate(rate, params.getFixedSourceRate() > 0 ? FRAME_RATE_COMPATIBILITY_FIXED_SOURCE

@@ -4,6 +4,7 @@ package android.graphics;
  * (setContentRoot()), and FrameRenderRequest.syncAndDraw() draws it right away into a canvas of the surface
  * (Surface.lockHardwareCanvas()/unlockCanvasAndPost()). */
 public class HardwareRenderer {
+	// GTK manages its own context. There is no HWUI EGL context to reprioritize.
 	public static void setContextPriority(int priority) {}
 
 	public static final int SYNC_OK = 0;
@@ -14,6 +15,9 @@ public class HardwareRenderer {
 
 	private final RenderNode mRootNode;
 	private android.view.Surface mSurface;
+	private String mName;
+	private long mLastVsyncTime;
+	private int mLastResult;
 
 	public HardwareRenderer() {
 		mRootNode = new RenderNode("RootNode");
@@ -41,6 +45,9 @@ public class HardwareRenderer {
 	 * again after a new setSurface() */
 	public void destroy() {
 		mSurface = null;
+		clearContent();
+		mRenderRequest.mCommitExecutor = null;
+		mRenderRequest.mCommitCallback = null;
 	}
 
 	private boolean mOpaque = true;
@@ -75,13 +82,20 @@ public class HardwareRenderer {
 		return sDrawingEnabled;
 	}
 
-	/* AOSP setName() (a name for the debug output), notifyFramePending() (a hint for the scheduling),
-	 * clearContent() (frees the GPU resources): nothing to do here */
-	public void setName(String name) {}
+	public void setName(String name) {
+		mName = java.util.Objects.requireNonNull(name);
+	}
 
+	@Override public String toString() {
+		return "HardwareRenderer{" + mName + " vsync=" + mLastVsyncTime + " result=" + mLastResult + "}";
+	}
+
+	// A hint for RenderThread-driven animations. ATL draws only on request.
 	public void notifyFramePending() {}
 
-	public void clearContent() {}
+	public void clearContent() {
+		mRootNode.discardTree();
+	}
 
 	private final FrameRenderRequest mRenderRequest = new FrameRenderRequest();
 
@@ -95,6 +109,7 @@ public class HardwareRenderer {
 	 * thread, which ATL does not have; the drawing is done when syncAndDraw() returns, so waiting for present
 	 * changes nothing. */
 	public final class FrameRenderRequest {
+		private long mVsyncTime;
 		private boolean mWaitForPresent;
 		private java.util.concurrent.Executor mCommitExecutor;
 		private Runnable mCommitCallback;
@@ -103,9 +118,11 @@ public class HardwareRenderer {
 
 		private void reset() {
 			mWaitForPresent = false;
+			mVsyncTime = android.view.animation.AnimationUtils.currentAnimationTimeMillis() * 1000000L;
 		}
 
 		public FrameRenderRequest setVsyncTime(long vsyncTime) {
+			mVsyncTime = vsyncTime;
 			return this;
 		}
 
@@ -140,6 +157,8 @@ public class HardwareRenderer {
 					surface.unlockCanvasAndPost(canvas);
 				}
 			}
+			mLastVsyncTime = mVsyncTime;
+			mLastResult = result;
 			java.util.concurrent.Executor executor = mCommitExecutor;
 			Runnable callback = mCommitCallback;
 			mCommitExecutor = null;

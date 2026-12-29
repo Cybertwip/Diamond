@@ -52,16 +52,11 @@ public final class SystemOnBackInvokedCallbacks {
 				throw new NullPointerException("Input object cannot be null");
 			}
 			synchronized (mObjectMap) {
-				WeakReference<SystemOverrideOnBackInvokedCallback> callback = null;
 				for (int i = mObjectMap.size() - 1; i >= 0; --i) {
-					final WeakReference<TYPE> next = mObjectMap.keyAt(i);
-					if (next.get() == object) {
-						callback = mObjectMap.get(next);
-						break;
-					}
-				}
-				if (callback != null) {
-					return callback.get();
+					final TYPE owner = mObjectMap.keyAt(i).get();
+					final SystemOverrideOnBackInvokedCallback callback = mObjectMap.valueAt(i).get();
+					if (owner == null || callback == null) mObjectMap.removeAt(i);
+					else if (owner == object) return callback;
 				}
 				final SystemOverrideOnBackInvokedCallback contextCallback = createCallback(object);
 				if (contextCallback != null) {
@@ -79,9 +74,8 @@ public final class SystemOnBackInvokedCallbacks {
 			return new SystemOverrideOnBackInvokedCallback() {
 				@Override
 				public void onBackInvoked() {
-					if (activityRef.get() != null) {
-						activityRef.get().moveTaskToBack(true /* nonRoot */);
-					}
+					Activity owner = activityRef.get();
+					if (owner != null) owner.moveTaskToBack(true /* nonRoot */);
 				}
 
 				@Override
@@ -99,9 +93,8 @@ public final class SystemOnBackInvokedCallbacks {
 			return new SystemOverrideOnBackInvokedCallback() {
 				@Override
 				public void onBackInvoked() {
-					if (activityRef.get() != null) {
-						activityRef.get().finishAndRemoveTask();
-					}
+					Activity owner = activityRef.get();
+					if (owner != null) owner.finishAndRemoveTask();
 				}
 
 				@Override

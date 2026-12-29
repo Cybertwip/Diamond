@@ -75,6 +75,7 @@ public class NotificationStateTest extends TestCase {
 		assertFalse(manager.isNotificationPolicyAccessGranted());
 		assertFalse(manager.canUseFullScreenIntent());
 		assertFalse(manager.canPostPromotedNotifications());
+		assertEquals(NotificationManager.BUBBLE_PREFERENCE_NONE, manager.getBubblePreference());
 		assertFalse(manager.areBubblesAllowed());
 		assertFalse(manager.areBubblesEnabled());
 		try {

@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "libc-stdio.h"
 
 #define OPEN_NEEDS_MODE(flags) ((flags & O_CREAT) || (flags & O_TMPFILE))
 
@@ -79,13 +80,29 @@ int bionic_open(char *path, int oflag, ...)
 	return fd;
 }
 
-FILE *bionic_fopen(char *path, const char *restrict mode)
+static FILE *open_stream(char *path, const char *mode, bool large)
 {
 	FILE *file;
 	bool free_path = (*apply_path_overrides_func)(&path);
 
+#if BIONIC_ARM_STDIO
+	file = bionic_wrap_file(large ? fopen64(path, mode) : fopen(path, mode));
+#else
 	file = fopen(path, mode);
+#endif
 	if(free_path)
 		free(path);
 	return file;
 }
+
+FILE *bionic_fopen(char *path, const char *restrict mode)
+{
+	return open_stream(path, mode, false);
+}
+
+#if BIONIC_ARM_STDIO
+FILE *bionic_fopen64(char *path, const char *mode)
+{
+	return open_stream(path, mode, true);
+}
+#endif

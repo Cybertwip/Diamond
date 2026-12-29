@@ -5,6 +5,7 @@ import android.content.res.Resources.Theme;
 import android.content.res.TypedArray;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ColorFilter;
 import android.graphics.Outline;
 import android.graphics.Paint;
 import android.graphics.PixelFormat;
@@ -36,6 +37,7 @@ public class ColorDrawable extends Drawable {
 	@Override
 	public void inflate(Resources r, XmlPullParser parser, AttributeSet attrs, Theme theme) throws XmlPullParserException, IOException {
 		final TypedArray a = obtainAttributes(r, theme, attrs, R.styleable.ColorDrawable);
+		setChangingConfigurations(getChangingConfigurations() | a.getChangingConfigurations());
 		setColor(a.getColor(R.styleable.ColorDrawable_color, color));
 		a.recycle();
 	}
@@ -58,6 +60,15 @@ public class ColorDrawable extends Drawable {
 	@Override
 	public int getAlpha() {
 		return useColor >>> 24;
+	}
+
+	@Override public void setColorFilter(ColorFilter filter) {
+		paint.setColorFilter(filter);
+		invalidateSelf();
+	}
+
+	@Override public ColorFilter getColorFilter() {
+		return paint.getColorFilter();
 	}
 
 	/* AOSP ColorDrawable.setAlpha(): applied to the alpha of the base colour */
@@ -114,29 +125,31 @@ public class ColorDrawable extends Drawable {
 	/* like AOSP's ColorState: what a new ColorDrawable needs, taken when asked for */
 	@Override
 	public ConstantState getConstantState() {
-		return new ColorState(color);
+		return new ColorState(color, useColor, getChangingConfigurations());
 	}
 
 	final static class ColorState extends ConstantState {
-		int mBaseColor;
+		final int mBaseColor;
+		final int mUseColor;
+		final int mChangingConfigurations;
 
-		ColorState(int color) {
+		ColorState(int color, int useColor, int configs) {
 			mBaseColor = color;
+			mUseColor = useColor;
+			mChangingConfigurations = configs;
 		}
 
 		@Override
 		public Drawable newDrawable() {
-			return new ColorDrawable(mBaseColor);
-		}
-
-		@Override
-		public Drawable newDrawable(Resources res) {
-			return new ColorDrawable(mBaseColor);
+			ColorDrawable copy = new ColorDrawable(mBaseColor);
+			copy.useColor = mUseColor;
+			copy.setChangingConfigurations(mChangingConfigurations);
+			return copy;
 		}
 
 		@Override
 		public int getChangingConfigurations() {
-			return 0;
+			return mChangingConfigurations;
 		}
 	}
 }

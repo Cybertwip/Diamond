@@ -42,7 +42,7 @@ import org.xmlpull.v1.XmlPullParserException;
  *
  * Not available from ModemManager, so as AOSP without the feature: delivery reports (the delivery intents are never
  * sent), SMS on the SIM (empty list), cell broadcast, data SMS to a port (no port header in ModemManager's API: the
- * sent intent gets RESULT_ERROR_GENERIC_FAILURE), app specific SMS tokens.
+ * sent intent gets RESULT_ERROR_GENERIC_FAILURE).
  */
 public final class SmsController extends ISms.Stub {
 	private static final String TAG = "SmsController";
@@ -53,6 +53,7 @@ public final class SmsController extends ISms.Stub {
 	private static SmsController sInstance;
 	private static int sNextToken;
 	private static final Map<Integer, Tracker> sTrackers = new HashMap<>();
+	private final AppSmsManager appSms = new AppSmsManager();
 
 	static synchronized SmsController get() {
 		if (sInstance == null)
@@ -419,12 +420,16 @@ public final class SmsController extends ISms.Stub {
 
 	@Override
 	public String createAppSpecificSmsToken(int subId, String callingPkg, PendingIntent intent) {
-		return null;
+		return appSms.register(context(), subId, pkg(callingPkg), intent, null, false);
 	}
 
 	@Override
 	public String createAppSpecificSmsTokenWithPackageInfo(int subId, String callingPkg, String prefixes, PendingIntent intent) {
-		return null;
+		return appSms.register(context(), subId, pkg(callingPkg), intent, prefixes, true);
+	}
+
+	boolean handleIncomingSms(Intent delivery, String body) {
+		return appSms.handleIncomingSms(context(), delivery, body, android.os.SystemClock.elapsedRealtime());
 	}
 
 	@Override

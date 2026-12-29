@@ -45,7 +45,7 @@ JNIEXPORT void JNICALL Java_android_media_AudioTrack_native_1constructor(JNIEnv 
 	snd_pcm_t *pcm_handle;
 	snd_pcm_hw_params_t *params;
 
-	unsigned int channels;
+	unsigned int channels = channel_count == 1 ? 1 : 2;
 	unsigned int channels_out;
 	unsigned int period_time;
 	unsigned int buffer_time;
@@ -65,7 +65,8 @@ JNIEXPORT void JNICALL Java_android_media_AudioTrack_native_1constructor(JNIEnv 
 	}
 
 	snd_pcm_hw_params_alloca(&params);
-	helper_hw_params_init(pcm_handle, params, rate, channel_count == 1 ? 4 /* CHANNEL_OUT_MONO */ : 12 /* CHANNEL_OUT_STEREO */, SND_PCM_FORMAT_S16_LE, &channels);
+	if (helper_hw_params_init(pcm_handle, params, rate, channels, SND_PCM_FORMAT_S16_LE) < 0)
+		goto fail;
 
 	/* A static sample can be several seconds long or just a few frames.
 	 * Give it a separate output queue of about 20 ms at the track rate. */

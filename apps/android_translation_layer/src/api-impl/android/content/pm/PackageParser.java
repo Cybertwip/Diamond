@@ -1914,6 +1914,12 @@ public class PackageParser {
 		    com.android.internal.R.styleable.AndroidManifestApplication_description, 0);
 		ai.localeConfigRes = sa.getResourceId(
 		    com.android.internal.R.styleable.AndroidManifestApplication_localeConfig, 0);
+		owner.networkSecurityConfigRes = sa.getResourceId(
+		    com.android.internal.R.styleable.AndroidManifestApplication_networkSecurityConfig, 0);
+		if (sa.getBoolean(com.android.internal.R.styleable.AndroidManifestApplication_usesCleartextTraffic,
+		        ai.targetSdkVersion < Build.VERSION_CODES.P)) {
+			ai.flags |= ApplicationInfo.FLAG_USES_CLEARTEXT_TRAFFIC;
+		}
 
 		if ((flags & PARSE_IS_SYSTEM) != 0) {
 			if (sa.getBoolean(
@@ -3598,6 +3604,7 @@ public class PackageParser {
 
 		/* AOSP: the base APK's android:hardwareAccelerated, the default of the activities in split APKs */
 		public boolean baseHardwareAccelerated;
+		public int networkSecurityConfigRes;
 
 		// For now we only support one application per package.
 		public final ApplicationInfo applicationInfo = new ApplicationInfo();

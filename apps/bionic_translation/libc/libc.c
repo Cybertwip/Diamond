@@ -1,3 +1,4 @@
+#include "arm-pcs.h"
 #include "../wrapper/verbose.h"
 #include <assert.h>
 #include <dirent.h>
@@ -9,6 +10,7 @@
 #include <netdb.h> // h_errno
 #include <setjmp.h>
 #include <signal.h>
+#include <pthread.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -249,27 +251,111 @@ int bionic_readdir_r(DIR *dirp, struct bionic_dirent *entry, struct bionic_diren
 // Need to wrap bunch of signal crap
 // https://android.googlesource.com/platform/bionic/+/master/docs/32-bit-abi.md
 
-int bionic_sigaddset(const bionic_sigset_t *set, int sig)
+/* Bionic's legacy sigset_t is one word. A host sigset_t can occupy 128 bytes,
+ * including in the middle of a struct sigaction. Never pass app storage to libc. */
+int bionic_sigemptyset(bionic_sigset_t *set)
 {
-	int bit = sig - 1; // Signal numbers start at 1, but bit positions start at 0.
-	unsigned long *local_set = (unsigned long *)set;
-	if (!set || bit < 0 || bit >= (int)(8 * sizeof(*set))) {
+	if (!set) {
 		errno = EINVAL;
 		return -1;
 	}
-	local_set[bit / LONG_BIT] |= 1UL << (bit % LONG_BIT);
+	*set = 0;
+	return 0;
+}
+
+int bionic_sigfillset(bionic_sigset_t *set)
+{
+	if (!set) {
+		errno = EINVAL;
+		return -1;
+	}
+	*set = ~0UL;
+	return 0;
+}
+
+static bionic_sigset_t signal_bit(const bionic_sigset_t *set, int sig)
+{
+	if (!set || sig <= 0 || sig > (int)(sizeof(*set) * CHAR_BIT)) {
+		errno = EINVAL;
+		return 0;
+	}
+	return 1UL << (sig - 1);
+}
+
+int bionic_sigaddset(bionic_sigset_t *set, int sig)
+{
+	bionic_sigset_t bit = signal_bit(set, sig);
+	if (!bit)
+		return -1;
+	*set |= bit;
+	return 0;
+}
+
+int bionic_sigdelset(bionic_sigset_t *set, int sig)
+{
+	bionic_sigset_t bit = signal_bit(set, sig);
+	if (!bit)
+		return -1;
+	*set &= ~bit;
 	return 0;
 }
 
 int bionic_sigismember(const bionic_sigset_t *set, int sig)
 {
-	int bit = sig - 1; // Signal numbers start at 1, but bit positions start at 0.
-	const unsigned long *local_set = (const unsigned long *)set;
-	if (!set || bit < 0 || bit >= (int)(8 * sizeof(*set))) {
-		errno = EINVAL;
+	bionic_sigset_t bit = signal_bit(set, sig);
+	return bit ? !!(*set & bit) : -1;
+}
+
+static void export_mask(sigset_t *host, bionic_sigset_t guest)
+{
+	sigemptyset(host);
+	for (int sig = 1; sig <= (int)(sizeof(guest) * CHAR_BIT); sig++) {
+		// Bionic reserves the first four realtime signals for the runtime.
+		if ((sig < 32 || sig >= 36) && bionic_sigismember(&guest, sig))
+			sigaddset(host, sig);
+	}
+}
+
+static bionic_sigset_t import_mask(const sigset_t *host)
+{
+	bionic_sigset_t guest = 0;
+	for (int sig = 1; sig <= (int)(sizeof(guest) * CHAR_BIT); sig++)
+		if (sigismember(host, sig) == 1)
+			bionic_sigaddset(&guest, sig);
+	return guest;
+}
+
+int bionic_pthread_sigmask(int how, const bionic_sigset_t *set, bionic_sigset_t *old)
+{
+	sigset_t mask, previous;
+	if (set)
+		export_mask(&mask, *set);
+	int ret = pthread_sigmask(how, set ? &mask : NULL, old ? &previous : NULL);
+	if (!ret && old)
+		*old = import_mask(&previous);
+	return ret;
+}
+
+int bionic_sigprocmask(int how, const bionic_sigset_t *set, bionic_sigset_t *old)
+{
+	int ret = bionic_pthread_sigmask(how, set, old);
+	if (!ret)
+		return 0;
+	errno = ret;
+	return -1;
+}
+
+int bionic_sigpending(bionic_sigset_t *set)
+{
+	if (!set) {
+		errno = EFAULT;
 		return -1;
 	}
-	return (int)((local_set[bit / LONG_BIT] >> (bit % LONG_BIT)) & 1);
+	sigset_t pending;
+	int ret = sigpending(&pending);
+	if (!ret)
+		*set = import_mask(&pending);
+	return ret;
 }
 
 /* Android: an app's sigaction() goes through ART's libsigchain, which keeps ART's handlers (implicit null checks,
@@ -292,16 +378,7 @@ int bionic_sigaction(int sig, const struct bionic_sigaction *restrict act, struc
 		gact.sa_flags = act->sa_flags;
 		gact.sa_restorer = act->sa_restorer;
 
-		// delete reserved signals
-		// 32 (__SIGRTMIN + 0)        POSIX timers
-		// 33 (__SIGRTMIN + 1)        libbacktrace
-		// 34 (__SIGRTMIN + 2)        libcore
-		// 35 (__SIGRTMIN + 3)        debuggerd -b
-		assert(35 < SIGRTMAX);
-		for (int signo = 35; signo < SIGRTMAX; ++signo) {
-			if (bionic_sigismember(&act->sa_mask, signo))
-				sigaddset(&gact.sa_mask, signo);
-		}
+		export_mask(&gact.sa_mask, act->sa_mask);
 	}
 
 	if (!chained_sigaction) {
@@ -311,27 +388,24 @@ int bionic_sigaction(int sig, const struct bionic_sigaction *restrict act, struc
 	}
 	const int ret = chained_sigaction(sig, (act ? &gact : NULL), (oact ? &goact : NULL));
 
-	if (oact) {
+	if (!ret && oact) {
 		*oact = (struct bionic_sigaction){0};
 		oact->bsa_handler = goact.sa_handler;
 		oact->sa_flags = goact.sa_flags;
 		oact->sa_restorer = goact.sa_restorer;
 
-		for (int signo = SIGRTMIN + 3; signo < SIGRTMAX; ++signo) {
-			if (sigismember(&goact.sa_mask, signo))
-				bionic_sigaddset(&oact->sa_mask, signo);
-		}
+		oact->sa_mask = import_mask(&goact.sa_mask);
 	}
 
 	return ret;
 }
 
-int bionic___isfinitef(float f)
+BIONIC_PCS int bionic___isfinitef(float f)
 {
 	return isfinite(f);
 }
 
-int bionic___isfinite(float f)
+BIONIC_PCS int bionic___isfinite(float f)
 {
 	return isfinite(f);
 }

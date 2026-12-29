@@ -317,7 +317,10 @@ int bionic_aio_suspend64(const struct aiocb *const list[], int nent, const struc
 	return aio_suspend(list, nent, timeout);
 }
 
-/* the rest of functions that use FILE (see libc-stdio) */
+#endif
+
+/* Also used for ARM glibc, where the legacy guest FILE layout is visible. */
+#if !defined(__GLIBC__) || BIONIC_ARM_STDIO
 
 ssize_t bionic_getline(char **lineptr, size_t *n, FILE *stream)
 {
@@ -406,7 +409,11 @@ size_t bionic___fpending(FILE *stream)
 
 int bionic_fclose(FILE *stream)
 {
+#if BIONIC_ARM_STDIO
+	return bionic_close_file(stream);
+#else
 	return fclose(bionic_file_to_glibc_file(stream));
+#endif
 }
 
 int bionic_fprintf(FILE *restrict f, const char *restrict fmt, ...)
@@ -626,7 +633,11 @@ void bionic_rewind(FILE *stream)
 
 FILE * bionic_freopen(const char *filename, const char *opentype, FILE *stream)
 {
+#if BIONIC_ARM_STDIO
+	return bionic_reopen_file(filename, opentype, stream, 0);
+#else
 	return freopen(filename, opentype, bionic_file_to_glibc_file(stream));
+#endif
 }
 
 int bionic___freadable(FILE *stream)
@@ -674,6 +685,7 @@ size_t bionic_fwrite_unlocked(const void *data, size_t size, size_t count, FILE 
 	return fwrite_unlocked(data, size, count, bionic_file_to_glibc_file(stream));
 }
 
+#if !BIONIC_ARM_STDIO
 int bionic_fgetpos(FILE *stream, fpos_t *position)
 {
 	return fgetpos(bionic_file_to_glibc_file(stream), position);
@@ -683,6 +695,7 @@ int bionic_fsetpos(FILE *stream, const fpos_t *position)
 {
 	return fsetpos(bionic_file_to_glibc_file(stream), position);
 }
+#endif
 
 int bionic_vfscanf(FILE *stream, const char *template, va_list ap)
 {

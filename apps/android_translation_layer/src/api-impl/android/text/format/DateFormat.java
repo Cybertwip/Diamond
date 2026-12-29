@@ -280,7 +280,8 @@ public class DateFormat {
 	 * @return the {@link java.text.DateFormat} object that properly formats the date.
 	 */
 	public static java.text.DateFormat getDateFormat(Context context) {
-		return new java.text.SimpleDateFormat();
+		Locale locale = context == null ? Locale.getDefault() : context.getResources().getConfiguration().locale;
+		return java.text.DateFormat.getDateInstance(java.text.DateFormat.SHORT, locale);
 	}
 
 	/**
@@ -369,7 +370,7 @@ public class DateFormat {
 	}
 
 	private static String getDateFormatString(Context context) {
-		return "dd. MM. yyyy";
+		return ((SimpleDateFormat)getDateFormat(context)).toPattern();
 	}
 
 	/**

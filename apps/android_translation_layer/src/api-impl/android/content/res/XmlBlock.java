@@ -73,16 +73,23 @@ public final class XmlBlock implements AutoCloseable {
 	}
 
 	public XmlResourceParser newParser() {
+		return newParser(Resources.ID_NULL);
+	}
+
+	/*package*/ XmlResourceParser newParser(int sourceResId) {
 		synchronized (this) {
-			if (mNative != 0) {
-				return new Parser(nativeCreateParseState(mNative), this);
+			if (mOpen && mNative != 0) {
+				return new Parser(nativeCreateParseState(mNative), this, sourceResId);
 			}
 			return null;
 		}
 	}
 
 	/*package*/ final class Parser implements XmlResourceParser {
-		Parser(long parseState, XmlBlock block) {
+		final int mSourceResId;
+
+		Parser(long parseState, XmlBlock block, int sourceResId) {
+			mSourceResId = sourceResId;
 			mParseState = parseState;
 			mBlock = block;
 			block.mOpenCount++;

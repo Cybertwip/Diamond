@@ -3581,10 +3581,19 @@ public class PackageManager {
 	 * an image could not be found for any reason.
 	 */
 	public Drawable getDrawable(String packageName, int resid, ApplicationInfo appInfo) {
+		if (resid == 0)
+			return null;
 		ATLLoadedApp app = ATLLoadedAppManager.getAppFromPackageName(packageName);
 		if (app == null)
 			return null;
-		return app.default_resources.getDrawable(resid, app.getDefaultTheme());
+		try {
+			return app.default_resources.getDrawable(resid, app.getDefaultTheme());
+		} catch (Resources.NotFoundException e) {
+			// One package's missing split or undecodable adaptive icon must not
+			// abort the caller's package listing or installation callback.
+			android.util.Log.w(TAG, "Cannot load drawable 0x" + Integer.toHexString(resid) + " from " + packageName, e);
+			return null;
+		}
 	}
 
 	/**

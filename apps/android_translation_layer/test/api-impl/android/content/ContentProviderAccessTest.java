@@ -9,9 +9,11 @@ import android.content.pm.PathPermission;
 import android.content.pm.ProviderInfo;
 import android.content.res.Configuration;
 import android.content.res.Resources;
+import android.database.AbstractCursor;
 import android.database.Cursor;
+import android.database.MatrixCursor;
 import android.net.Uri;
-import android.os.IBinder;
+import android.os.Bundle;
 import android.os.PatternMatcher;
 import android.os.Process;
 import android.os.UserHandle;
@@ -205,6 +207,27 @@ public class ContentProviderAccessTest extends TestCase {
 		}
 	}
 
+	public void testUnmanagedApplicationRestrictions() {
+		RestrictionsManager manager = new RestrictionsManager();
+		assertFalse(manager.hasRestrictionsProvider());
+		Bundle first = manager.getApplicationRestrictions();
+		assertTrue(first.isEmpty());
+		first.putBoolean("policy", true);
+		assertTrue(manager.getApplicationRestrictions().isEmpty());
+	}
+
+	public void testDefaultCursorRespondLeavesExtrasAlone() {
+		try (AbstractCursor cursor = new MatrixCursor(new String[]{"column"})) {
+			Bundle extras = new Bundle();
+			extras.putInt("key", 1);
+			cursor.setExtras(extras);
+			Bundle request = new Bundle();
+			request.putInt("key", 2);
+			assertSame(Bundle.EMPTY, cursor.respond(request));
+			assertEquals(1, cursor.getExtras().getInt("key"));
+		}
+	}
+
 	public void testBaseContextAndServiceBindings() throws Exception {
 		Base base = new Base();
 		mustOverride(() -> base.isUiContext());
@@ -217,10 +240,8 @@ public class ContentProviderAccessTest extends TestCase {
 			app.revokeSelfPermissionOnKill("org.example.nonexistent");
 			fail();
 		} catch (IllegalArgumentException expected) {}
-		ServiceConnection connection = new ServiceConnection() {
-			@Override public void onServiceConnected(ComponentName name, IBinder binder) {}
-			@Override public void onServiceDisconnected(ComponentName name) {}
-		};
+		ServiceConnection connection = (name, binder) -> fail("Unexpected service connection");
+		connection.onServiceDisconnected(new ComponentName(app, "org.example.Missing"));
 		try {
 			app.updateServiceGroup(connection, 2, 1);
 			fail();

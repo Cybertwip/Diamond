@@ -19,6 +19,10 @@ import java.util.List;
 import java.util.Map;
 
 public class ActivityManager {
+	private final Context context;
+
+	public ActivityManager() { this(null); }
+	ActivityManager(Context context) { this.context = context; }
 
 	public static class RunningAppProcessInfo {
 		public int importance;
@@ -258,10 +262,16 @@ public class ActivityManager {
 	}
 
 
-	/* AOSP ActivityManager.isBackgroundRestricted() asks the service whether the user restricted the
-	 * app in the background (app op RUN_ANY_IN_BACKGROUND); ATL has no such setting and its
-	 * AppOpsManager allows every op, so the app is never restricted */
-	public boolean isBackgroundRestricted() { return false; }
+	/* Query the package that obtained this manager. Several package contexts can share a UID. */
+	public boolean isBackgroundRestricted() {
+		Context caller = context == null ? ActivityThread.currentApplication() : context;
+		if (caller == null) return false;
+		AppOpsManager ops = caller.getSystemService(AppOpsManager.class);
+		if (ops == null) return false;
+		int mode = ops.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_RUN_ANY_IN_BACKGROUND,
+		    caller.getApplicationInfo().uid, caller.getOpPackageName());
+		return mode == AppOpsManager.MODE_IGNORED || mode == AppOpsManager.MODE_ERRORED;
+	}
 
 	/* AOSP ActivityManager.getLauncherLargeIconSizeInner: app_icon_size, one density step larger from
 	 * smallestScreenWidthDp 600 on (the framework dimen is the same in the app's and the system resources) */

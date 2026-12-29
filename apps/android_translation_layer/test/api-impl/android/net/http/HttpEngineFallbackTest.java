@@ -3,6 +3,8 @@ package android.net.http;
 
 import java.lang.reflect.Proxy;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.Collections;
 import junit.framework.TestCase;
 
 import static android.net.http.ConnectionMigrationOptions.MIGRATION_OPTION_DISABLED;
@@ -11,6 +13,22 @@ import static android.net.http.ConnectionMigrationOptions.MIGRATION_OPTION_ENABL
 public class HttpEngineFallbackTest extends TestCase {
 	private static HttpEngine.Builder builder() {
 		return HttpEngine.builder(null).setUserAgent("test");
+	}
+
+	public void testPinPoliciesCannotBeSilentlyDropped() {
+		for (boolean bypass : new boolean[] {true, false}) {
+			HttpEngine.Builder options = builder();
+			assertSame(options, options.setEnablePublicKeyPinningBypassForLocalTrustAnchors(bypass));
+			options.build().shutdown();
+			try { options.addPublicKeyPins("127.0.0.1", Collections.singleton(new byte[32]), true, Instant.MAX); fail(); }
+			catch (IllegalArgumentException expected) {}
+			try { options.addPublicKeyPins("host.invalid", Collections.singleton(new byte[31]), true, Instant.MAX); fail(); }
+			catch (IllegalArgumentException expected) {}
+			options.addPublicKeyPins("host.invalid", Collections.singleton(new byte[32]), true, Instant.MAX);
+			try { options.build(); fail(); } catch (UnsupportedOperationException expected) {}
+			options.addPublicKeyPins("HOST.INVALID", Collections.singleton(new byte[32]), false, Instant.EPOCH);
+			options.build().shutdown();
+		}
 	}
 
 	public void testValidationRunsAtBuildInCallOrder() {

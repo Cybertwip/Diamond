@@ -16,31 +16,47 @@ public class ResourcesLoader {
 
 	public void addProvider(ResourcesProvider provider) {
 		synchronized (providers) {
-			if (!providers.contains(provider))
-				providers.add(provider);
+			if (providers.contains(provider))
+				return;
+			provider.incrementRefCount();
+			providers.add(provider);
 		}
 		Resources.atl_loadersChanged();
 	}
 
 	public void removeProvider(ResourcesProvider provider) {
 		synchronized (providers) {
-			providers.remove(provider);
+			if (!providers.remove(provider))
+				return;
+			provider.decrementRefCount();
 		}
 		Resources.atl_loadersChanged();
 	}
 
 	public void setProviders(List<ResourcesProvider> newProviders) {
+		ArrayList<ResourcesProvider> replacement = new ArrayList<>(newProviders);
 		synchronized (providers) {
+			// Keep the original providers attached if any replacement has already closed.
+			int acquired = 0;
+			try {
+				for (ResourcesProvider provider : replacement) {
+					provider.incrementRefCount();
+					acquired++;
+				}
+			} catch (RuntimeException e) {
+				while (acquired > 0)
+					replacement.get(--acquired).decrementRefCount();
+				throw e;
+			}
+			for (ResourcesProvider provider : providers)
+				provider.decrementRefCount();
 			providers.clear();
-			providers.addAll(newProviders);
+			providers.addAll(replacement);
 		}
 		Resources.atl_loadersChanged();
 	}
 
 	public void clearProviders() {
-		synchronized (providers) {
-			providers.clear();
-		}
-		Resources.atl_loadersChanged();
+		setProviders(java.util.Collections.emptyList());
 	}
 }
