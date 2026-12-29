@@ -619,6 +619,26 @@ fn embedded_dashboard_delay(boot_only: bool, legacy_media: bool) -> Duration {
     if !boot_only && legacy_media { Duration::from_secs(5) } else { Duration::ZERO }
 }
 
+// A missing executable, a signal and a failed launch are all recoverable.
+// Only an explicit power request can enter the storage shutdown path.
+fn dashboard_retry_delay(code: Option<i32>, power_pending: bool, retries: u8) -> Option<Duration> {
+    if power_pending || matches!(code, Some(72 | 73)) { return None; }
+    Some(Duration::from_millis(500 << retries.min(6)))
+}
+
+#[test]
+fn repeated_dashboard_failures_never_request_power_off() {
+    for code in [None, Some(0), Some(1), Some(101)] {
+        assert_eq!(dashboard_retry_delay(code, false, 0), Some(Duration::from_millis(500)));
+        assert_eq!(dashboard_retry_delay(code, false, 1), Some(Duration::from_secs(1)));
+        assert_eq!(dashboard_retry_delay(code, false, 2), Some(Duration::from_secs(2)));
+        assert_eq!(dashboard_retry_delay(code, false, u8::MAX), Some(Duration::from_secs(32)));
+    }
+    assert_eq!(dashboard_retry_delay(Some(72), false, 0), None);
+    assert_eq!(dashboard_retry_delay(Some(73), false, 5), None);
+    assert_eq!(dashboard_retry_delay(None, true, 1), None);
+}
+
 #[test]
 fn only_legacy_removable_boot_waits_for_sd() {
     assert_eq!(embedded_dashboard_delay(false, false), Duration::ZERO);
@@ -3591,6 +3611,7 @@ fn main() {
                 std::time::Instant::now() >= next_flash_attempt {
                 if !flash_started && flash_preferences.is_none() { flash_preferences = userdata::prepare(false, false); }
                 match Command::new(layout::DASHBOARD).current_dir("/")
+                    .env("DIAMOND_START_LOCKED", if flash_started || recovering_runtime { "1" } else { "0" })
                     .env("DIAMOND_MEDIA", "FLASH").env("DIAMOND_WIFI_ENABLED", "0").spawn() {
                     Ok(child) => {
                         eprintln!("Diamond: embedded dashboard launch after {:?}", started.elapsed());
@@ -3813,10 +3834,10 @@ fn main() {
                 // accept this legacy hint; it only means a real PC session.
                 .env("DIAMOND_PC_MODE", if session.is_pc() { "1" } else { "0" })
                 .env("DIAMOND_NOTICE", notice)
+                .env("DIAMOND_START_LOCKED", if dashboard_retries > 0 || recovering_runtime { "1" } else { "0" })
                 .env("DIAMOND_WIFI_ENABLED", if wifi_enabled { "1" } else { "0" })
                 .env("DIAMOND_GPU", if gpu_requested && dashboard_retries == 0 { "1" } else { "0" })
                 .env("DIAMOND_BOOT_PENDING", if tracked_boot { boot_pending } else { "" }).spawn();
-            let spawn_failed = launched_dashboard.is_err();
             let result = match launched_dashboard {
                 Ok(mut dashboard) => loop {
                     if animation.is_some() && Path::new("/dashboard-ready").exists() { drop(animation.take()); }
@@ -3897,7 +3918,8 @@ fn main() {
                     match dashboard.try_wait() {
                         Ok(Some(status)) => break Ok(status),
                         Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                        Err(error) => break Err(error),
+                        // Confirm exit before starting a replacement dashboard.
+                        Err(_) => break dashboard.wait(),
                         Ok(None) => thread::sleep(Duration::from_millis(50)),
                     }
                 },
@@ -3929,14 +3951,14 @@ fn main() {
                 if let Err(error) = persist_log(layout::path("/usb/config/dashboard-crash.log", "/usb/dashboard-crash.log"), crash.as_bytes()) {
                     eprintln!("Diamond: archive Dashboard crash: {error}");
                 }
-                if Path::new("/dashboard-ready").exists() || launched.elapsed() >= Duration::from_secs(60) { dashboard_retries = 0; }
-                if !shutting_down() && (result.is_ok() || spawn_failed) && dashboard_retries < 2 {
-                    dashboard_retries += 1;
-                    let _ = fs::remove_file("/app-cpu-request");
-                    eprintln!("Diamond: relaunching Dashboard on the framebuffer (retry {dashboard_retries})");
-                    thread::sleep(Duration::from_millis(500 * u64::from(dashboard_retries)));
-                    continue;
-                }
+                if launched.elapsed() >= Duration::from_secs(60) { dashboard_retries = 0; }
+            }
+            if let Some(delay) = dashboard_retry_delay(code, shutting_down(), dashboard_retries) {
+                dashboard_retries = dashboard_retries.saturating_add(1);
+                let _ = fs::remove_file("/app-cpu-request");
+                eprintln!("Diamond: relaunching Dashboard on the framebuffer (retry {dashboard_retries})");
+                thread::sleep(delay);
+                continue;
             }
             let restarting = code == Some(73);
             {

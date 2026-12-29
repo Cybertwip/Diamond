@@ -140,6 +140,17 @@ FORALL_EVENT_TYPES(EVENT_FN_TYPE)
 
 #undef EVENT_FN_TYPE
 
+// On armhf GCC drops JNICALL's pcs("aapcs") when a callback is a template
+// argument. Deduce the argument types from the qualified pointer instead.
+template <typename... Args>
+std::tuple<Args...> EventArguments(void (JNICALL *)(jvmtiEnv*, Args...));
+
+template <ArtJvmtiEvent kEvent, typename... Args>
+constexpr bool EventArgsMatch() {
+  using Callback = typename EventFnType<kEvent>::type;
+  return std::is_same<decltype(EventArguments(Callback{})), std::tuple<Args...>>::value;
+}
+
 #define MAKE_EVENT_HANDLER_FUNC(name, enum_name)                                          \
 template<>                                                                                \
 struct EventHandlerFunc<enum_name> {                                                      \
@@ -170,7 +181,7 @@ struct EventHandlerFunc<enum_name> {                                            
   template <typename ...Args>                                                             \
   ALWAYS_INLINE                                                                           \
   inline void DoExecute(Args... args) const {                                             \
-    static_assert(std::is_same<EventFnType, void(*)(jvmtiEnv*, Args...)>::value,          \
+    static_assert(impl::EventArgsMatch<enum_name, Args...>(),                             \
           "Unexpected different type of ExecuteCallback");                                \
     fn_(env_, args...);                                                                   \
   }                                                                                       \
@@ -585,8 +596,7 @@ template <ArtJvmtiEvent kEvent, typename ...Args>
 inline bool EventHandler::ShouldDispatch(ArtJvmTiEnv* env,
                                          art::Thread* thread,
                                          Args... args ATTRIBUTE_UNUSED) const {
-  static_assert(std::is_same<typename impl::EventFnType<kEvent>::type,
-                             void(*)(jvmtiEnv*, Args...)>::value,
+  static_assert(impl::EventArgsMatch<kEvent, Args...>(),
                 "Unexpected different type of shouldDispatch");
 
   return ShouldDispatchOnThread<kEvent>(env, thread);

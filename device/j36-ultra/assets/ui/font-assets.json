@@ -21,24 +21,24 @@
       "sha256": "82438f08a9640c542c6734a09e947f004d8a02a2e0acdb6be606b6906af250df"
     },
     "rust/src/localization.tsv": {
-      "bytes": 56010,
-      "sha256": "1e2f34ca28693d74bff9ba9862fbb3650906c1eb2227d589bd71bb7bf53329cf"
+      "bytes": 56282,
+      "sha256": "67a2aa8ef3f555a44f8524896112914b8b8686d99fee901e593fc9e8f6bd13ea"
     }
   },
   "outputs": {
     "font.a8": {
       "bytes": 1048576,
-      "sha256": "759ca36d9d363c808ec2050747080c9e60757a6263d44cffa4bb6d287db23faf"
+      "sha256": "5ca6c09f324108eca0c179f493f05286377339a4578680a5fa17575df7613ba8"
     },
     "localized-glyphs.bin": {
-      "bytes": 32616,
-      "sha256": "e8e12665c1ed29e2a68bb8e27ee21d9b8572e646199262983fcda5b611ce4bc7"
+      "bytes": 32652,
+      "sha256": "49463c108f8ee26741e994207b982b7280f55567df5060711dee163ceb7cb40f"
     }
   },
   "policy": "Normal builds consume and hash-check committed outputs; no host rasterization.",
   "renderer": {
     "freetype": "2.14.3",
-    "pillow": "13.0.0"
+    "pillow": "12.2.0"
   },
   "schema": "diamond.font-assets.v1"
 }

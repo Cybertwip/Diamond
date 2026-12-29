@@ -2309,6 +2309,7 @@ struct Settings {
     warm_boot: bool,
     notification_mode: phone_notifications::Mode,
     passcode_lock: bool,
+    auto_lock: AutoLock,
     gamepad_protocol: shared_dashboard::GamepadProtocol,
     language: Option<usize>,
 }
@@ -2326,7 +2327,7 @@ impl Settings {
     }
 
     fn from_fields(fields: &Fields) -> Self {
-        let mut settings = Self { volume: 4, muted: false, light: false, brightness: DEFAULT_BRIGHTNESS, speaker: true, auto_audio: true, show_hidden: false, clock_configured: false, warm_boot: true, passcode_lock: true, notification_mode: phone_notifications::Mode::Alert, gamepad_protocol: Default::default(), language: None };
+        let mut settings = Self { volume: 4, muted: false, light: false, brightness: DEFAULT_BRIGHTNESS, speaker: true, auto_audio: true, show_hidden: false, clock_configured: false, warm_boot: true, passcode_lock: true, auto_lock: AutoLock::DEFAULT, notification_mode: phone_notifications::Mode::Alert, gamepad_protocol: Default::default(), language: None };
         for (key, value) in fields {
             match key.as_str() {
                 "volume" => settings.volume = value.parse::<u8>().unwrap_or(4).min(6),
@@ -2339,6 +2340,7 @@ impl Settings {
                 "clock_configured" => settings.clock_configured = value == "1",
                 "warm_boot" => settings.warm_boot = value == "1",
                 "passcode_lock" => settings.passcode_lock = value != "0",
+                "auto_lock_minutes" => settings.auto_lock = AutoLock::parse(value),
                 "notifications" => settings.notification_mode = phone_notifications::Mode::parse(value).unwrap_or_default(),
                 "gamepad_protocol" => settings.gamepad_protocol = shared_dashboard::GamepadProtocol::parse(value),
                 "language" => settings.language = localization::parse(value),
@@ -2358,6 +2360,7 @@ impl Settings {
             ("auto_audio", (self.auto_audio as u8).to_string()), ("warm_boot", (self.warm_boot as u8).to_string()),
             ("clock_configured", (self.clock_configured as u8).to_string()),
             ("passcode_lock",(self.passcode_lock as u8).to_string()),
+            ("auto_lock_minutes", self.auto_lock.minutes.to_string()),
             ("notifications",self.notification_mode.value().into()),
             ("gamepad_protocol",self.gamepad_protocol.wire().into()),
         ].into_iter().map(|(key, value)| (key.into(), value)).collect();
@@ -2636,6 +2639,108 @@ fn power_pressed() -> Option<bool> {
 }
 #[derive(Debug, PartialEq, Eq)]
 enum PowerAction { Sleep, Wake, Menu, Shutdown }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct AutoLock {
+    minutes: u8,
+}
+
+impl AutoLock {
+    // Store the duration itself so adding a choice doesn't change saved settings.
+    const CHOICES: [u8; 5] = [1, 5, 10, 20, 0];
+    const DEFAULT: Self = Self { minutes: 5 };
+
+    fn parse(value: &str) -> Self {
+        value.parse().ok().filter(|m| Self::CHOICES.contains(m))
+            .map(|minutes| Self { minutes }).unwrap_or(Self::DEFAULT)
+    }
+
+    fn step(&mut self, forward: bool) {
+        let i = Self::CHOICES.iter().position(|&m| m == self.minutes).unwrap();
+        let n = Self::CHOICES.len();
+        self.minutes = Self::CHOICES[(i + if forward { 1 } else { n - 1 }) % n];
+    }
+
+    fn label(self) -> String {
+        if self.minutes == 0 { return "NEVER".into(); }
+        localization::translate("{} MIN").replace("{}", &self.minutes.to_string())
+    }
+}
+
+// The J36 keeps polling the PMIC in screen-off standby. Inactivity can
+// request that state only. It never synthesizes a power button press.
+#[derive(Default)]
+struct IdleLock {
+    since: Option<Instant>,
+}
+
+impl IdleLock {
+    fn activity(&mut self, now: Instant) {
+        self.since = Some(now);
+    }
+
+    fn due(&mut self, now: Instant, enabled: bool, timeout: AutoLock) -> bool {
+        if !enabled || timeout.minutes == 0 {
+            self.since = None;
+            return false;
+        }
+        let elapsed = now.saturating_duration_since(*self.since.get_or_insert(now));
+        if elapsed < Duration::from_secs(u64::from(timeout.minutes) * 60) { return false; }
+        self.since = None;
+        true
+    }
+}
+
+#[test]
+fn auto_lock_choices_cycle_both_ways_and_survive_a_settings_reload() {
+    let mut settings = Settings::from_fields(&Fields::new());
+    assert_eq!(settings.auto_lock.minutes, 5);
+    for expected in [10, 20, 0, 1, 5] {
+        settings.auto_lock.step(true);
+        settings = Settings::from_fields(&settings.fields());
+        assert_eq!(settings.auto_lock.minutes, expected);
+    }
+    for expected in [1, 0, 20, 10, 5] {
+        settings.auto_lock.step(false);
+        assert_eq!(settings.auto_lock.minutes, expected);
+    }
+    for bad in ["", "-1", "3", "21", "256", "invalid"] {
+        assert_eq!(AutoLock::parse(bad), AutoLock::DEFAULT);
+    }
+}
+
+#[test]
+fn dashboard_idle_lock_counts_from_the_last_input() {
+    let mut idle = IdleLock::default();
+    let start = Instant::now();
+    for minutes in [1, 5, 10, 20] {
+        let timeout = AutoLock { minutes };
+        let delay = Duration::from_secs(u64::from(minutes) * 60);
+        let input = start + delay - Duration::from_secs(1);
+        assert!(!idle.due(start, true, timeout));
+        assert!(!idle.due(input, true, timeout));
+        idle.activity(input);
+        assert!(!idle.due(start + delay, true, timeout));
+        assert!(!idle.due(input + delay - Duration::from_millis(1), true, timeout));
+        assert!(idle.due(input + delay, true, timeout));
+    }
+}
+
+#[test]
+fn standby_foreground_and_never_do_not_count_toward_idle_lock() {
+    let mut idle = IdleLock::default();
+    let start = Instant::now();
+    let timeout = AutoLock::DEFAULT;
+    for (enabled, choice) in [(false, timeout), (true, AutoLock::parse("0"))] {
+        idle.activity(start);
+        for hour in 1..=24 {
+            assert!(!idle.due(start + Duration::from_secs(hour * 3600), enabled, choice));
+        }
+        let wake = start + Duration::from_secs(24 * 3600);
+        assert!(!idle.due(wake, true, timeout));
+        assert!(idle.due(wake + Duration::from_secs(300), true, timeout));
+    }
+}
 
 struct PowerButton {
     since: Option<Instant>,
@@ -4222,12 +4327,16 @@ fn main() -> io::Result<()> {
     let mut last_renderer = "";
     let mut gpu_pending: Option<mpsc::Receiver<io::Result<Gpu>>> = None;
     let mut power_button = PowerButton::new();
+    let mut idle_lock = IdleLock::default();
+    let mut sleep_requested = false;
     let mut power_menu = false;
     let mut power_row = 0usize;
-    let mut standby = false;
-    let mut preview_until = None;
+    // A replacement dashboard must not bypass an existing screen lock.
+    // Present the lock screen on recovery so Power can wake it normally.
+    let mut standby = std::env::var("DIAMOND_START_LOCKED").as_deref() == Ok("1");
+    let mut preview_until = standby.then(|| Instant::now() + Duration::from_secs(15));
     let mut preview_frame: Option<Instant> = None;
-    let mut lock_private=false;
+    let mut lock_private=standby && settings.passcode_lock && native_panel::enrolled();
     let mut lock_error=false;
     let mut lock_dirty=true;
     let mut preview_refresh=Instant::now();
@@ -4909,9 +5018,10 @@ fn main() -> io::Result<()> {
             initial_settings = true;
             audio.submit((settings.clone(), jack));
         }
-        if exit_pending.is_some() { standby = false; power_menu = false; }
+        if exit_pending.is_some() { standby = false; power_menu = false; sleep_requested = false; }
         for (sample_at, pressed) in power_rx.try_iter() {
             let enabled = screen.dashboard_ready && exit_pending.is_none() && launch_pending.is_none();
+            if pressed == Some(true) { idle_lock.activity(frame); }
             match power_button.sample(sample_at, pressed, standby, power_menu, enabled) {
                 Some(PowerAction::Shutdown) => {
                     power_requested = Some(72);
@@ -4938,24 +5048,32 @@ fn main() -> io::Result<()> {
                     }
                 }
                 Some(PowerAction::Menu) => waiting_power_menu = true,
-                Some(PowerAction::Sleep) => {
-                    if browser_keyboard.take().is_some() { if let Some(control) = &mut app_control { let _ = control.channel.write_all(b"O\n"); } }
-                    let camera_open=active_identity.as_ref().is_some_and(camera_identity);
-                    if camera_open && app_exiting.is_none() {
-                        app_exiting=child.as_ref().map(|c|request_foreground_exit(c,&mut app_control));
-                    }
-                    if camera_open || signal_game(&child,&mut app_control,19) {
-                        native_volume_snapshot = None;
-                        standby = true;
-                        vault.cancel_check();
-                        lock_private=settings.passcode_lock && native_panel::enrolled();
-                        lock_error=false;
-                        screen.retire_gpu();
-                        power_menu = false;
-                        display.submit(None);
-                    }
-                }
+                Some(PowerAction::Sleep) => sleep_requested = true,
                 None => {}
+            }
+        }
+        // A running app or USB gamepad owns its input. Start a fresh idle
+        // interval when the dashboard takes it back, including after unlock.
+        let dashboard_idle = screen.dashboard_ready && !standby && !pad_controls
+            && (child.is_none() || paused.is_some() || power_menu)
+            && launch_pending.is_none() && app_exiting.is_none()
+            && exit_pending.is_none() && power_requested.is_none();
+        if std::mem::take(&mut sleep_requested) || idle_lock.due(frame, dashboard_idle, settings.auto_lock) {
+            if browser_keyboard.take().is_some() { if let Some(control) = &mut app_control { let _ = control.channel.write_all(b"O\n"); } }
+            let camera_open=active_identity.as_ref().is_some_and(camera_identity);
+            if camera_open && app_exiting.is_none() {
+                app_exiting=child.as_ref().map(|c|request_foreground_exit(c,&mut app_control));
+            }
+            if camera_open || signal_game(&child,&mut app_control,19) {
+                native_volume_snapshot = None;
+                standby = true;
+                vault.cancel_check();
+                lock_private=settings.passcode_lock && native_panel::enrolled();
+                lock_error=false;
+                screen.retire_gpu();
+                waiting_power_menu = false;
+                power_menu = false;
+                display.submit(None);
             }
         }
         if resume_standby && standby {
@@ -5241,6 +5359,7 @@ fn main() -> io::Result<()> {
             let mut dismiss=false;
             let alert_keys=alerts.captures();
             for key in keys(&mut devices) {
+                idle_lock.activity(frame);
                 if alert_keys {alerts.key(key,Instant::now());continue;}
                 match key {
                     103|105=>prompt.selected=(prompt.selected+shared_dashboard::USB_MODES.len()-1)%shared_dashboard::USB_MODES.len(),
@@ -5285,6 +5404,7 @@ fn main() -> io::Result<()> {
                 let signed=update_offer.split_once(' ').filter(|(id,_)| id.len()==64 && id.bytes().all(|b|b.is_ascii_hexdigit()));
                 let alert_keys=alerts.captures();
                 for key in keys(&mut devices) {
+                    idle_lock.activity(frame);
                     if alert_keys {alerts.key(key,Instant::now());continue;}
                     match key {
                         1|0x131=>update_seen=update_offer.clone(),
@@ -5323,6 +5443,7 @@ fn main() -> io::Result<()> {
                 let mut dismissed = false;
                 let alert_keys=alerts.captures();
                 for key in keys(&mut devices) {
+                    idle_lock.activity(frame);
                     if alert_keys {alerts.key(key,Instant::now());continue;}
                     match key {
                         1 | 0x131 => dismissed = true,
@@ -5403,6 +5524,7 @@ fn main() -> io::Result<()> {
         }
         let alert_keys=!power_menu && !vault.checking() && alerts.captures();
         for key in pressed {
+            idle_lock.activity(frame);
             if update_open && !matches!(key,114|115|116) {
                 updates.key(key);
                 continue;
@@ -5477,20 +5599,13 @@ fn main() -> io::Result<()> {
                     108 => power_row = (power_row+1).min(2),
                     1|0x131 => { power_menu = false; if paused.is_none() && browser_keyboard.is_none() { signal_game(&child,&mut app_control,18); } },
                     28|0x130 => {
-                        power_menu = false;
                         if power_row < 2 {
+                            power_menu = false;
                             power_requested = Some(72+power_row as i32);
-                            break;
                         } else {
-                            // Without a verified PMIC wake IRQ, suspend-to-RAM can
-                            // strand the board. Keep PWRKEY polling in screen-off standby.
-                            standby = true;
-                        vault.cancel_check();
-                        lock_private=settings.passcode_lock && native_panel::enrolled();
-                        lock_error=false;
-                        screen.retire_gpu();
-                            display.submit(None);
+                            sleep_requested = true;
                         }
+                        break;
                     }
                     _ => {}
                 }
@@ -5787,6 +5902,7 @@ fn main() -> io::Result<()> {
                             S::WarmBoot => { settings.warm_boot = !settings.warm_boot; changed = true; },
                             S::Power => { power_menu = true; power_row = 0; },
                             S::Recovery => restore_menu = Some(RestoreMenu::new()),
+                            S::AutoLock => { settings.auto_lock.step(up); changed = true; }
                             S::PasscodeLock => {
                                 if settings.passcode_lock && native_panel::enrolled() {
                                     vault.verify(native_panel::Purpose::Disable,screen.width,screen.height);
@@ -5959,7 +6075,7 @@ fn main() -> io::Result<()> {
         if updates.take_restart(Instant::now(),presented) {power_requested=Some(73);}
         // The next iteration takes ownership of shutdown. Do not present
         // the underlying dashboard or app after dismissing the power menu.
-        if power_requested.is_some() && exit_pending.is_none() { continue; }
+        if sleep_requested || (power_requested.is_some() && exit_pending.is_none()) { continue; }
         if child.is_none() || standby || paused.is_some() || power_menu || native_volume_snapshot.is_some() {
             native_display = None;
         } else if let Some(watch) = native_display.as_mut() {
@@ -6209,6 +6325,7 @@ fn main() -> io::Result<()> {
                 S::Power => "POWER OPTIONS".into(),
                 S::Recovery => "RESET OPTIONS".into(),
                 S::PasscodeLock => if settings.passcode_lock { "YES" } else { "NO" }.into(),
+                S::AutoLock => settings.auto_lock.label(),
                 S::Notifications => alerts.mode().title().into(),
             });
             let start=shared_dashboard::settings_start(setting_row,screen.height as i32);

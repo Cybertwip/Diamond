@@ -78,11 +78,11 @@ enum class ArtJvmtiEvent : jint {
     kMaxEventTypeVal = kDdmPublishChunk,
 };
 
-using ArtJvmtiEventDdmPublishChunk = void (*)(jvmtiEnv *jvmti_env,
-                                              JNIEnv* jni_env,
-                                              jint data_type,
-                                              jint data_len,
-                                              const jbyte* data);
+using ArtJvmtiEventDdmPublishChunk = void (JNICALL *)(jvmtiEnv* jvmti_env,
+                                                      JNIEnv* jni_env,
+                                                      jint data_type,
+                                                      jint data_len,
+                                                      const jbyte* data);
 
 struct ArtJvmtiEventCallbacks : jvmtiEventCallbacks {
   ArtJvmtiEventCallbacks() : jvmtiEventCallbacks{}, DdmPublishChunk(nullptr) {}

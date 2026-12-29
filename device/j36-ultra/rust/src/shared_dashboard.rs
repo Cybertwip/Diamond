@@ -25,12 +25,16 @@ pub const HOME_COUNT: usize = home_scene::COUNT;
 pub enum Setting {
     Volume, HiddenItems, AudioOutput, Brightness, Input, Usb, GamepadProtocol, Wifi, DateTime,
     DeviceInfo, Language, WarmBoot, Theme, Power, Recovery, Notifications, PasscodeLock,
+    #[cfg(not(feature = "touch-dashboard"))]
+    AutoLock,
 }
 
-const SETTINGS: [Setting; 17] = {
+const SETTINGS: &[Setting] = {
     use Setting::*;
-    [Volume, HiddenItems, AudioOutput, Brightness, Input, Usb, GamepadProtocol, Wifi, DateTime,
-     DeviceInfo, Language, WarmBoot, Theme, Power, Recovery, Notifications, PasscodeLock]
+    &[Volume, HiddenItems, AudioOutput, Brightness, Input, Usb, GamepadProtocol, Wifi, DateTime,
+      DeviceInfo, Language, WarmBoot, Theme, Power, Recovery, Notifications, PasscodeLock,
+      #[cfg(not(feature = "touch-dashboard"))]
+      AutoLock]
 };
 pub const SETTINGS_COUNT: usize = SETTINGS.len();
 
@@ -59,13 +63,23 @@ impl Setting {
             Self::Recovery => (Icon::Settings, "RESTORE / RECOVERY"),
             Self::Notifications => (Icon::Notifications, "NOTIFICATIONS"),
             Self::PasscodeLock => (Icon::Settings, "PASSCODE LOCK"),
+            #[cfg(not(feature = "touch-dashboard"))]
+            Self::AutoLock => (Icon::Clock, "AUTO-LOCK"),
         }
     }
-    pub fn adjustable(self) -> bool { matches!(self, Self::Volume | Self::Brightness) }
+    pub fn adjustable(self) -> bool {
+        match self {
+            Self::Volume | Self::Brightness => true,
+            #[cfg(not(feature = "touch-dashboard"))]
+            Self::AutoLock => true,
+            _ => false,
+        }
+    }
 }
 
 pub fn settings_rows(mut value: impl FnMut(Setting) -> String) -> [(Icon, &'static str, String); SETTINGS_COUNT] {
-    SETTINGS.map(|setting| {
+    std::array::from_fn(|i| {
+        let setting = SETTINGS[i];
         let (icon, title) = setting.appearance();
         (icon, title, value(setting))
     })
@@ -929,25 +943,52 @@ mod settings_contract_tests {
         assert_eq!(settings_move(12, Down), 14);
         assert_eq!(settings_move(13, Down), 15);
         assert_eq!(settings_move(14, Down), 16);
-        assert_eq!(settings_move(15, Down), 16);
+        assert_eq!(settings_move(15, Down), SETTINGS_COUNT - 1);
         assert_eq!(settings_move(16, Up), 14);
         assert_eq!(settings_move(14, Right), 15);
         assert_eq!(settings_move(14, Up), 12);
     }
 
     #[test]
-    fn catalog_has_one_semantic_setting_per_slot_and_only_two_step_controls() {
+    fn catalog_has_one_semantic_setting_per_slot_and_step_controls_show_both_keys() {
         let rows = settings_rows(|setting| setting.index().to_string());
         for (index, row) in rows.iter().enumerate() {
             let setting = Setting::at(index).unwrap();
             assert_eq!(row.2, index.to_string());
             assert_eq!(setting.index(), index);
-            assert_eq!(settings_hints(index).iter().any(|hint| hint.0 == "X"),
-                       matches!(setting, Setting::Volume | Setting::Brightness));
+            let hints = settings_hints(index);
+            assert_eq!(hints.contains(&("A", "+")), setting.adjustable());
+            assert_eq!(hints.contains(&("X", "-")), setting.adjustable());
         }
         assert!(Setting::at(SETTINGS_COUNT).is_none());
         assert_eq!(settings_percent(None), "UNAVAILABLE");
         assert_eq!(settings_percent(Some(61)), "61%");
+    }
+
+    #[cfg(not(feature = "touch-dashboard"))]
+    #[test]
+    fn auto_lock_card_is_reachable_and_localized_on_the_handheld() {
+        let index = Setting::AutoLock.index();
+        assert_eq!(settings_move(Setting::PasscodeLock.index(), Right), index);
+        assert_eq!(settings_move(index, Left), Setting::PasscodeLock.index());
+        assert_eq!(settings_move(Setting::Notifications.index(), Down), index);
+        assert_eq!(settings_move(index, Up), Setting::Notifications.index());
+        assert_eq!(settings_hints(index), &[("PAD","SELECT"),("A","+"),("X","-"),("B","BACK")]);
+
+        let h = settings_row_height(480) - 8;
+        let card = settings_card(640, 0, h, index, SETTINGS_COUNT);
+        let available = card.w - 24 - (h - 20).clamp(20, 72) - 8;
+        for (key, scale) in [(Setting::AutoLock.appearance().1, 2), ("{} MIN", 1), ("NEVER", 1)] {
+            let row = include_str!("localization.tsv").lines()
+                .find(|line| line.split('\t').next() == Some(key)).expect(key);
+            for label in row.split('\t') {
+                let text = label.replace("{}", "20").to_uppercase();
+                assert!(text_width(&text, scale) <= available, "{text}");
+                for c in text.chars().filter(|c| !c.is_whitespace()) {
+                    assert!(diamond_j36::font::unicode_glyph(c).is_some_and(|g| g != [0; 16]), "{c}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -955,8 +996,8 @@ mod settings_contract_tests {
         for width in [639, 640, 1024] {
             let left = settings_card(width, 82, 44, 0, SETTINGS_COUNT);
             let right = settings_card(width, 82, 44, 1, SETTINGS_COUNT);
-            let final_card = settings_card(width, 90, 44, SETTINGS_COUNT - 2, SETTINGS_COUNT - 1);
-            let odd_final = settings_card(width, 90, 44, SETTINGS_COUNT - 1, SETTINGS_COUNT);
+            let final_card = settings_card(width, 90, 44, 17, 18);
+            let odd_final = settings_card(width, 90, 44, 16, 17);
             assert_eq!(left.x, 24);
             assert_eq!(right.x - left.x - left.w, 8);
             assert_eq!(right.x + right.w + 24, width);

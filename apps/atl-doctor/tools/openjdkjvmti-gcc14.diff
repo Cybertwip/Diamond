@@ -3,7 +3,7 @@
 # tree before tools/build-jvmti-plugin.sh:  patch -p0 < openjdkjvmti-gcc14.diff
 --- art/openjdkjvmti/events-inl.h.orig	2026-10-25 06:03:10.294358314 +0000
 +++ art/openjdkjvmti/events-inl.h	2026-10-25 06:03:10.313304642 +0000
-@@ -469,14 +469,14 @@
+@@ -481,14 +481,14 @@
  }
  
  template <>
@@ -20,7 +20,7 @@
                                                                        JNIEnv* jnienv,
                                                                        jthread jni_thread,
                                                                        jclass klass) const {
-@@ -486,7 +486,7 @@
+@@ -498,7 +498,7 @@
  // Need to give a custom specialization for NativeMethodBind since it has to deal with an out
  // variable.
  template <>
@@ -29,7 +29,7 @@
                                                                            JNIEnv* jnienv,
                                                                            jthread jni_thread,
                                                                            jmethodID method,
-@@ -520,7 +520,7 @@
+@@ -532,7 +532,7 @@
  // ClassFileLoadHook event types is the same, and in the DispatchClassFileLoadHookEvent helper.
  // The following two DispatchEvent specializations dispatch to it.
  template <>
@@ -38,7 +38,7 @@
      art::Thread* thread,
      JNIEnv* jnienv,
      jclass class_being_redefined,
-@@ -545,7 +545,7 @@
+@@ -557,7 +557,7 @@
  }
  
  template <>

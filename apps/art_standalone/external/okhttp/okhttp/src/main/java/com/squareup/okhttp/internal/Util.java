@@ -28,7 +28,6 @@ import java.nio.charset.Charset;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -210,8 +209,13 @@ public final class Util {
   }
 
   /** Returns an immutable list containing {@code elements}. */
+  @SafeVarargs
   public static <T> List<T> immutableList(T... elements) {
-    return Collections.unmodifiableList(Arrays.asList(elements.clone()));
+    List<T> copy = new ArrayList<>(elements.length);
+    for (T element : elements) {
+      copy.add(element);
+    }
+    return Collections.unmodifiableList(copy);
   }
 
   /** Returns an immutable copy of {@code map}. */

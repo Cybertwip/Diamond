@@ -153,6 +153,17 @@ again before doing so and resumes discovery after unplugging. A host
 that starts enumerating or suspends keeps the connection. Explicit USB
 modes and storage transfers take priority.
 
+On J36 Ultra, open **Settings → Auto-lock** beside **Passcode Lock**.
+Press **A** to move forward or **X** to move back through 1, 5, 10 and
+20 minutes and **Never**. The default is five minutes. The dashboard
+saves changes immediately. Foreground apps and USB gamepad use pause
+the timer. Returning to the dashboard starts a fresh interval.
+
+When the timer expires, the screen turns off and the device stays on.
+Press Power to show the lock screen, then press Power again to resume
+or enter your passcode. Choosing **Never** still allows manual locking
+with a short Power press.
+
 The touch and handheld dashboards share the [gauge reader](../../j36-ultra/rust/src/battery_gauge.rs).
 The compact indicator shows a percentage such as `52%` beside the battery. While the gauge
 reports charging, a lightning bolt appears inside the battery. During charging above 20% and
